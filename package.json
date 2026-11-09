@@ -1,0 +1,11 @@
+{
+  "name": "move-out-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline-first PWA that relays dorm move-out items to next year's move-in, with auditable diverted-pound and CO2e numbers (EPA WARM v16).",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
