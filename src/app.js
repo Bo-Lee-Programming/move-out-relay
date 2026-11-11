@@ -4,10 +4,13 @@ import { impactReport, storageUse, projectedStorage, weightRange, categoryModel 
 import { bookSlot, cancelSlot, slotLoad, autoAssign } from './core/slots.js';
 import {
   emptyState, addItem, setStatus, addWeighing, addStudent, toggleWish, moveWish, applyLottery,
-  demoState, catalogGroups, CONDITIONS, SCHEMA,
+  demoState, catalogGroups, CONDITIONS, SCHEMA, sendToPartner, routeLeftovers, addPartner, removePartner,
 } from './core/store.js';
+import { suggestPartner, partnerLoad } from './core/partners.js';
+import { qrSvg } from './core/qr.js';
 
 const KEY = 'move-out-relay/state';
+const VIEWS_KEYS = ['moveout', 'intake', 'movein', 'organizer', 'impact', 'why', 'labels'];
 const TABS = [
   ['moveout', 'Move-out'],
   ['intake', 'Intake desk'],
@@ -19,8 +22,16 @@ const TABS = [
 
 // ---------- state ----------
 let state = load();
-let ui = { tab: location.hash.slice(1) || 'impact', lastCode: null, filter: 'all', student: null, cat: 'all', q: '' };
-if (!TABS.some(([k]) => k === ui.tab)) ui.tab = 'impact';
+let ui = { tab: 'impact', lastCode: null, filter: 'all', student: null, cat: 'all', q: '' };
+applyHash();
+
+// "#i=MR-0042" is what the QR label encodes: a phone camera opens the intake desk on that item.
+function applyHash() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (h.startsWith('i=')) { ui.tab = 'intake'; ui.q = h.slice(2).toUpperCase(); ui.filter = 'all'; return true; }
+  if (VIEWS_KEYS.includes(h)) { ui.tab = h; return true; }
+  return false;
+}
 
 function load() {
   try {
@@ -49,6 +60,9 @@ const n2 = (x) => (Math.round(x * 100) / 100).toLocaleString('en-US');
 const statusTag = (s) => `<span class="status ${s}">${s}</span>`;
 const catName = (id) => byId(id).name;
 const studentName = (id) => state.students.find((s) => s.id === id)?.name || id;
+const partnerName = (id) => state.partners.find((p) => p.id === id)?.name || id;
+const itemUrl = (code) => `${location.origin}${location.pathname}#i=${code}`;
+const qr = (code, px = 3) => qrSvg(itemUrl(code), { px, label: `QR code for ${code}` });
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg;
@@ -92,11 +106,19 @@ function viewMoveout() {
     <section class="card">
       ${last ? `<h2>Your code</h2><div class="bigcode">${esc(last.id)}</div>
         <p>${esc(catName(last.categoryId))} · ${esc(last.condition)} · ${esc(last.dropPoint)}</p>
+        <div class="qrbox">${qr(last.id, 4)}<p class="muted">Tape the code (or this QR) to the item. Volunteers scan it with any phone camera to open it at the intake desk.</p></div>
         <p class="muted">Estimated weight ${byId(last.categoryId).lbsLow}–${byId(last.categoryId).lbsHigh} lb. The intake desk confirms it when you drop it off.</p><hr>` : ''}
       <h3>Latest pledges</h3>
       <table><tbody>${mine.map((i) => `<tr><td>${i.photo ? `<img class="thumb" src="${i.photo}" alt="">` : ''}</td><td><span class="code">${esc(i.id)}</span><br><span class="muted">${esc(catName(i.categoryId))}</span></td><td>${statusTag(i.status)}</td></tr>`).join('')}</tbody></table>
     </section>
   </div>`;
+}
+
+function partnerButton(i) {
+  const p = suggestPartner(state.partners, i, state.items);
+  return p
+    ? `<button class="btn small ghost" data-act="partner" data-id="${i.id}" data-pid="${p.id}" title="First partner in the rulebook that accepts this item">To ${esc(p.name)}</button>`
+    : '<span class="muted" title="No partner accepts this category/condition or all are full">no partner takes this</span>';
 }
 
 function viewIntake() {
@@ -108,7 +130,8 @@ function viewIntake() {
   <section class="card accent">
     <h2>Intake desk <span class="diff">works offline</span></h2>
     <p class="muted">Basements and loading docks often have no signal. Everything here saves to this device first.
-    Spot-weigh a few items per category: once a category has 2+ scale readings, the impact report switches from the table range to measured data.</p>
+    Spot-weigh a few items per category: once a category has 2+ scale readings, the impact report switches from the table range to measured data.
+    Scanning an item's QR label with a phone camera opens this page filtered to that item.</p>
     <div class="row">
       <div><label for="q">Find by code or category</label><input id="q" value="${esc(ui.q)}" placeholder="MR-0042"></div>
       <div><label for="flt">Status</label><select id="flt">${['all', 'listed', 'received', 'reserved', 'claimed', 'partner', 'landfill'].map((s) => `<option value="${s}" ${s === ui.filter ? 'selected' : ''}>${s}${s === 'all' ? '' : ` (${counts[s] || 0})`}</option>`).join('')}</select></div>
@@ -120,19 +143,20 @@ function viewIntake() {
       <tbody>${rows.slice(0, 120).map((i) => `
         <tr>
           <td class="code">${esc(i.id)}</td>
-          <td>${esc(catName(i.categoryId))}<br><span class="muted">${esc(i.condition)} · ${esc(i.dropPoint)}${i.reservedFor ? ` · for ${esc(studentName(i.reservedFor))}` : ''}</span></td>
+          <td>${esc(catName(i.categoryId))}<br><span class="muted">${esc(i.condition)} · ${esc(i.dropPoint)}${i.reservedFor ? ` · for ${esc(studentName(i.reservedFor))}` : ''}${i.partnerId ? ` · to ${esc(partnerName(i.partnerId))}` : ''}</span></td>
           <td>${statusTag(i.status)}</td>
           <td class="num">${weighed.has(i.id) ? n2(weighed.get(i.id)) : '—'}</td>
           <td><div class="actions" style="margin:0">
             ${i.status === 'listed' ? `<button class="btn small" data-act="status" data-id="${i.id}" data-to="received">Receive</button>` : ''}
             ${i.status !== 'landfill' ? `<button class="btn small ghost" data-act="weigh" data-id="${i.id}">Weigh</button>` : ''}
-            ${i.status === 'received' ? `<button class="btn small ghost" data-act="status" data-id="${i.id}" data-to="partner">To partner</button>` : ''}
+            ${i.status === 'received' ? partnerButton(i) : ''}
             ${i.status === 'reserved' ? `<button class="btn small" data-act="status" data-id="${i.id}" data-to="claimed">Picked up</button>` : ''}
             ${['listed', 'received'].includes(i.status) ? `<button class="btn small danger" data-act="status" data-id="${i.id}" data-to="landfill">Unusable</button>` : ''}
           </div></td>
         </tr>`).join('')}</tbody>
     </table>
     ${rows.length > 120 ? `<p class="muted">Showing 120 of ${rows.length}. Narrow the search.</p>` : ''}
+    ${!rows.length && q ? `<p class="muted">No item matches ${esc(q)} on this device. If the label came from another device, import its JSON export (Organizer → Data).</p>` : ''}
   </section>`;
 }
 
@@ -189,6 +213,8 @@ function viewOrganizer() {
   const proj = projectedStorage(state.items, state.settings.capacityCuft);
   const L = state.lottery;
   const winners = L ? [...new Set(L.assignments.map((a) => a.studentId))] : [];
+  const load = partnerLoad(state.items);
+  const noPartner = state.items.filter((i) => i.status === 'received' && !suggestPartner(state.partners, i, state.items)).length;
   return `
   <div class="grid2">
     <section class="card accent">
@@ -211,9 +237,30 @@ function viewOrganizer() {
       <div class="actions"><button class="btn" data-act="lottery">Run lottery on items in storage</button>
       ${L ? `<button class="btn ghost" data-act="autoslot">Give winners without a slot the earliest open slot</button>` : ''}</div>
       ${L ? `<p class="muted" style="margin-top:.6rem">Seed "${esc(L.seed)}" · cap ${L.cap} · ${L.assignments.length} items → ${winners.length} students · unmet: ${L.unmet.length}</p>
-        <p class="muted">Draw order: ${L.order.map((id) => esc(studentName(id))).join(' → ')}</p>` : ''}
+        <p class="muted">Draw order: ${L.order.slice(0, 12).map((id) => esc(studentName(id))).join(' → ')}${L.order.length > 12 ? ` → … (${L.order.length} total)` : ''}</p>` : ''}
     </section>
   </div>
+  <section class="card accent scroll">
+    <h2>Partner rulebook <span class="diff">routing</span></h2>
+    <p class="muted">What can be diverted depends on what partners accept, in what condition, and how much they can take. The intake desk suggests the first partner here that accepts an item and still has room.</p>
+    <table>
+      <thead><tr><th>Partner</th><th>Accepts</th><th>Min. condition</th><th class="num">Taken / capacity</th><th></th></tr></thead>
+      <tbody>${state.partners.map((p) => `<tr><td><b>${esc(p.name)}</b></td><td class="muted">${p.accepts.map((c) => esc(catName(c))).join(', ')}</td><td>${esc(p.minCondition)}</td>
+        <td class="num">${load[p.id] || 0} / ${p.capacity}</td><td>${load[p.id] ? '' : `<button class="btn small danger" data-act="rmpartner" data-id="${p.id}">Remove</button>`}</td></tr>`).join('')}</tbody>
+    </table>
+    ${noPartner ? `<p class="muted">${noPartner} item(s) in storage have no partner that accepts them (e.g. foam mattress toppers): plan an end market or they will be landfilled.</p>` : ''}
+    <form id="addpartner" class="row" style="margin-top:.6rem">
+      <div><label for="pname">New partner</label><input id="pname" name="name" maxlength="60" placeholder="e.g. Bike co-op"></div>
+      <div><label for="pacc">Accepts (Ctrl/Cmd-click for several)</label><select id="pacc" name="accepts" multiple size="3">${catOptions()}</select></div>
+      <div><label for="pmin">Min. condition</label><select id="pmin" name="minCondition">${CONDITIONS.map((c) => `<option ${c === 'worn' ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+      <div><label for="pcap">Capacity</label><input id="pcap" name="capacity" type="number" min="1" value="50"></div>
+      <div style="flex:0"><button class="btn ghost" type="submit">Add</button></div>
+    </form>
+    <div class="actions">
+      <button class="btn" data-act="route">After move-in: send unreserved stock to partners</button>
+      <button class="btn ghost" data-act="labels">Print QR labels</button>
+    </div>
+  </section>
   <section class="card">
     <h2>Data</h2>
     <p class="muted">No server needed. Export a JSON snapshot to move data between devices, or a CSV of items for your sustainability office.</p>
@@ -221,7 +268,7 @@ function viewOrganizer() {
       <button class="btn ghost" data-act="export">Export JSON</button>
       <button class="btn ghost" data-act="csv">Export items CSV</button>
       <label class="btn ghost" style="margin:0">Import JSON<input id="imp" type="file" accept="application/json" hidden></label>
-      <button class="btn ghost" data-act="demo">Load simulated demo hall</button>
+      <button class="btn ghost" data-act="demo">Load simulated demo hall (300 residents)</button>
       <button class="btn danger" data-act="reset">Start empty</button>
     </div>
     <h3 style="margin-top:1rem">Activity</h3>
@@ -245,6 +292,11 @@ function viewImpact() {
     <div class="kpi"><div class="r">Still in the pipeline</div><div class="v">~${n0(pledged.mid - r.lbs.mid)} lb</div><div class="r">pledged, in storage or reserved</div></div>
   </div>
   ${r.divertedCount === 0 ? '<div class="notice">Nothing diverted yet. Run the lottery (Organizer) and mark pickups (Intake desk), or hand items to partners.</div>' : ''}
+  ${r.byDestination.length ? `<section class="card scroll">
+    <h3>Where it went</h3>
+    <table><thead><tr><th>Destination</th><th class="num">Items</th><th class="num">lb (low–high)</th></tr></thead>
+    <tbody>${r.byDestination.map((d) => `<tr><td>${d.key === 'students' ? 'Incoming students (lottery + pickup)' : esc(partnerName(d.key))}</td><td class="num">${d.count}</td><td class="num">${n0(d.low)}–${n0(d.high)}</td></tr>`).join('')}</tbody></table>
+  </section>` : ''}
   <section class="card scroll">
     <h3>Line by line</h3>
     <table>
@@ -280,6 +332,8 @@ function viewWhy() {
     ['Diverted pounds', 'Interval, calibrated by scale readings', N, N],
     ['CO₂e', 'EPA WARM v16, per material, cited', N, N],
     ['Storage overflow warning (cu ft)', Y, N, N],
+    ['QR labels, scanned with any phone camera', Y, N, N],
+    ['Partner rules: category, condition, capacity', Y, N, 'Category rules per org'],
     ['Works offline at the intake desk', 'PWA, local-first', N, N],
     ['Needs a cloud AI API key', N, N, 'Gemini'],
   ];
@@ -299,10 +353,21 @@ function viewWhy() {
   </section>`;
 }
 
-const VIEWS = { moveout: viewMoveout, intake: viewIntake, movein: viewMovein, organizer: viewOrganizer, impact: viewImpact, why: viewWhy };
+function viewLabels() {
+  const open = state.items.filter((i) => i.status === 'listed' || i.status === 'received');
+  return `
+  <section class="card noprint">
+    <h2>QR labels (${open.length})</h2>
+    <p class="muted">Labels for items not yet claimed or routed. Each QR opens this app's intake desk on that item; it works with the phone's built-in camera, no app install. Print on plain paper and tape on.</p>
+    <div class="actions"><button class="btn" data-act="print">Print</button><button class="btn ghost" data-tab="organizer">Back to Organizer</button></div>
+  </section>
+  <div class="labels">${open.map((i) => `<div class="label">${qr(i.id, 2)}<div><div class="code">${esc(i.id)}</div><div>${esc(catName(i.categoryId))}</div><div class="muted">${esc(i.dropPoint)}</div></div></div>`).join('')}</div>`;
+}
+
+const VIEWS = { moveout: viewMoveout, intake: viewIntake, movein: viewMovein, organizer: viewOrganizer, impact: viewImpact, why: viewWhy, labels: viewLabels };
 
 function render() {
-  $('#tabs').innerHTML = TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === ui.tab}">${l}</button>`).join('');
+  $('#tabs').innerHTML = TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === ui.tab || (ui.tab === 'labels' && k === 'organizer')}">${l}</button>`).join('');
   $('#view').innerHTML = VIEWS[ui.tab]();
   const net = $('#net');
   net.textContent = navigator.onLine ? 'Online · saved on device' : 'Offline · saved on device';
@@ -357,6 +422,16 @@ document.addEventListener('click', async (e) => {
   const st = ui.student;
   switch (act) {
     case 'status': return commit((s) => setStatus(s, id, to), `${id} → ${to}`);
+    case 'partner': return commit((s) => sendToPartner(s, id, b.dataset.pid), `${id} → ${partnerName(b.dataset.pid)}`);
+    case 'rmpartner': return commit((s) => removePartner(s, id), 'Partner removed');
+    case 'route': {
+      if (!confirm('Send every unreserved item still in storage to the first partner that accepts it?')) return;
+      let left = 0;
+      commit((s) => { const r = routeLeftovers(s); left = r.unrouted.length; return r.state; });
+      return toast(left ? `Routed. ${left} items have no partner.` : 'All leftovers routed');
+    }
+    case 'labels': ui.tab = 'labels'; history.replaceState(null, '', '#labels'); return render();
+    case 'print': return window.print();
     case 'weigh': {
       const v = prompt(`Scale reading for ${id} (lb)`);
       if (v !== null) commit((s) => addWeighing(s, id, v), `${id} weighed`);
@@ -395,7 +470,7 @@ document.addEventListener('click', async (e) => {
         ...r.rows.map((x) => [x.name, x.count, x.method, x.samples, n2(x.low), n2(x.mid), n2(x.high), x.material || '', x.co2?.factor ?? '', x.co2 ? n2(x.co2.low) : '', x.co2 ? n2(x.co2.mid) : '', x.co2 ? n2(x.co2.high) : '', x.co2?.ref || 'no WARM v16 material']),
         ['TOTAL', r.divertedCount, '', '', r.lbs.low, r.lbs.mid, r.lbs.high, '', '', r.co2e.low, r.co2e.mid, r.co2e.high, 'EPA WARM v16 (Dec 2023)']]), 'text/csv');
     }
-    case 'demo': if (confirm('Replace current data with the simulated demo hall?')) commit(() => demoState(), 'Demo loaded'); return;
+    case 'demo': if (confirm('Replace current data with the simulated 300-resident demo hall?')) commit(() => demoState(), 'Demo loaded'); return;
     case 'reset': if (confirm('Erase all data on this device and start empty?')) commit(() => emptyState(), 'Started empty'); return;
   }
 });
@@ -426,6 +501,11 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('submit', async (e) => {
+  if (e.target.id === 'addpartner') {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    return commit((s) => addPartner(s, { name: f.get('name'), accepts: f.getAll('accepts'), minCondition: f.get('minCondition'), capacity: f.get('capacity') }), 'Partner added');
+  }
   if (e.target.id !== 'pledge') return;
   e.preventDefault();
   const f = new FormData(e.target);
@@ -440,7 +520,7 @@ document.addEventListener('submit', async (e) => {
 
 addEventListener('online', render);
 addEventListener('offline', render);
-addEventListener('hashchange', () => { const t = location.hash.slice(1); if (VIEWS[t]) { ui.tab = t; render(); } });
+addEventListener('hashchange', () => { if (applyHash()) render(); });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('./sw.js').catch(() => {});

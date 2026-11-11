@@ -69,6 +69,13 @@ try {
   await send('Page.navigate', { url: url + '#impact' });
   await sleep(1200);
   check('impact report renders offline', (await evaluate(`document.querySelector('.kpi .v')?.textContent || ''`)).includes('lb'));
+  await send('Page.navigate', { url: url + '#i=MR-0001' });
+  await sleep(1200);
+  check('QR deep link opens intake on that item offline', (await evaluate(`[...document.querySelectorAll('td.code')].map((t) => t.textContent).join(',')`)) === 'MR-0001');
+
+  await send('Page.navigate', { url: url + '#labels' });
+  await sleep(1500);
+  check('label sheet renders QR codes offline', (await evaluate(`document.querySelectorAll('.label svg path').length`)) > 0);
 } catch (e) {
   check('run', false, e.message);
 } finally {

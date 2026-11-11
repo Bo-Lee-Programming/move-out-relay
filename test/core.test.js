@@ -6,7 +6,8 @@ import { WARM, avoidedPerShortTon } from '../src/data/warm.js';
 import { categoryModel, weightRange, impactReport, storageUse, projectedStorage } from '../src/core/impact.js';
 import { runLottery, mulberry32, shuffle } from '../src/core/allocate.js';
 import { makeSlots, bookSlot, slotLoad, autoAssign, cancelSlot } from '../src/core/slots.js';
-import { emptyState, addItem, setStatus, addWeighing, addStudent, toggleWish, moveWish, applyLottery, demoState } from '../src/core/store.js';
+import { emptyState, addItem, setStatus, addWeighing, addStudent, toggleWish, moveWish, applyLottery, demoState, sendToPartner, routeLeftovers, addPartner, removePartner } from '../src/core/store.js';
+import { suggestPartner, rejectReason, demoPartners } from '../src/core/partners.js';
 
 const item = (id, categoryId, status) => ({ id, categoryId, status });
 
@@ -175,7 +176,7 @@ test('store: wishes, lottery marks reserved, claim counts as diverted', () => {
 test('demo state is deterministic and internally consistent', () => {
   const a = demoState(), b = demoState();
   assert.deepEqual(a.items.map((i) => i.categoryId), b.items.map((i) => i.categoryId));
-  assert.equal(a.items.length, 90);
+  assert.ok(a.items.length > 350 && a.items.length < 520, String(a.items.length)); // ~300 residents
   assert.ok(a.weighings.length > 0);
   assert.ok(a.students.every((s) => s.wishes.every((w) => a.items.find((i) => i.id === w).status === 'received')));
 });
@@ -207,4 +208,50 @@ test('calibration never widens the table range, but respects readings outside it
   const heavy = [{ categoryId: 'desk_chair', lbs: 60 }, { categoryId: 'desk_chair', lbs: 62 }];
   const h = weightRange(chairs, heavy);
   assert.ok(h.mid === 122 && h.high <= 2 * 62 && h.high > 2 * 45);
+});
+
+test('partners: rulebook checks category, condition and capacity', () => {
+  const [freeStore, furniture] = demoPartners();
+  const chairGood = { id: 'a', categoryId: 'desk_chair', condition: 'good' };
+  const chairWorn = { id: 'b', categoryId: 'desk_chair', condition: 'worn' };
+  assert.equal(rejectReason(furniture, chairGood), null);
+  assert.match(rejectReason(furniture, chairWorn), /needs "good"/);
+  assert.match(rejectReason(freeStore, chairGood), /does not take/);
+  assert.match(rejectReason({ ...furniture, capacity: 1 }, chairGood, { P2: 1 }), /full/);
+  assert.equal(suggestPartner(demoPartners(), { categoryId: 'mattress_topper', condition: 'good' }, []), null);
+});
+
+test('partners: sendToPartner records the partner; leftovers route after move-in', () => {
+  let s = { ...emptyState(), partners: demoPartners() };
+  for (const c of ['bookshelf', 'textbook', 'mattress_topper']) s = addItem(s, { categoryId: c });
+  for (const it of s.items) s = setStatus(s, it.id, 'received');
+  assert.throws(() => sendToPartner(s, 'MR-0002', 'P2'), /does not take/);
+  s = sendToPartner(s, 'MR-0001', 'P2');
+  assert.equal(s.items[0].partnerId, 'P2');
+  const r = routeLeftovers(s);
+  assert.equal(r.state.items[1].partnerId, 'P1');
+  assert.deepEqual(r.unrouted, ['MR-0003']);
+  const rep = impactReport(r.state.items, []);
+  assert.deepEqual(rep.byDestination.map((d) => d.key).sort(), ['P1', 'P2']);
+  assert.throws(() => removePartner(r.state, 'P2'), /keep it/);
+});
+
+test('partners: addPartner validates and assigns the next id', () => {
+  let s = { ...emptyState(), partners: demoPartners() };
+  assert.throws(() => addPartner(s, { name: 'X', accepts: [] }), /at least one/);
+  s = addPartner(s, { name: 'Bike co-op', accepts: ['fan'], capacity: 5 });
+  assert.equal(s.partners.at(-1).id, 'P5');
+  s = removePartner(s, 'P5');
+  assert.equal(s.partners.length, 4);
+});
+
+test('demo: full season runs end to end at hall scale', () => {
+  let s = demoState();
+  s = applyLottery(s, '2027-08-01');
+  assert.ok(s.lottery.assignments.length > 150);
+  for (const it of s.items.filter((i) => i.status === 'reserved')) s = setStatus(s, it.id, 'claimed');
+  s = routeLeftovers(s).state;
+  const rep = impactReport(s.items, s.weighings);
+  assert.ok(rep.lbs.low > 2000 && rep.lbs.low < rep.lbs.high);
+  assert.ok(rep.byDestination.some((d) => d.key === 'students'));
 });

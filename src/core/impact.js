@@ -102,6 +102,7 @@ export function impactReport(items, weighings = []) {
     landfilledLbs: round(weightRange(landfilled, weighings).mid, 1),
     calibratedCategories: rows.filter((r) => r.method === 'calibrated').length,
     rows,
+    byDestination: destinations(diverted, weighings),
   };
 }
 
@@ -116,4 +117,18 @@ export function storageUse(items, capacityCuft) {
 export function projectedStorage(items, capacityCuft) {
   const projected = items.filter((i) => i.status === 'listed' || IN_STORAGE.has(i.status));
   return storageUse(projected.map((i) => ({ ...i, status: 'received' })), capacityCuft);
+}
+
+/** Diverted weight per destination: incoming students, or each partner by id. */
+export function destinations(diverted, weighings = []) {
+  const groups = new Map();
+  for (const i of diverted) {
+    const key = i.status === 'claimed' ? 'students' : i.partnerId || 'partner';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(i);
+  }
+  return [...groups].map(([key, list]) => {
+    const w = weightRange(list, weighings);
+    return { key, count: list.length, low: round(w.low, 1), mid: round(w.mid, 1), high: round(w.high, 1) };
+  }).sort((a, b) => b.mid - a.mid);
 }

@@ -2,10 +2,11 @@
 import { byId, CATALOG } from '../data/catalog.js';
 import { runLottery, mulberry32, seedFromString } from './allocate.js';
 import { makeSlots } from './slots.js';
+import { partnerLoad, rejectReason, suggestPartner, demoPartners } from './partners.js';
 
 export const STATUSES = ['listed', 'received', 'reserved', 'claimed', 'partner', 'landfill'];
 export const CONDITIONS = ['like new', 'good', 'worn'];
-export const SCHEMA = 1;
+export const SCHEMA = 2;
 
 export function emptyState() {
   return {
@@ -16,6 +17,7 @@ export function emptyState() {
     slots: makeSlots({ date: '2027-08-20' }),
     bookings: {},      // studentId -> slotId
     lottery: null,     // last published draw
+    partners: [],      // rulebook: { id, name, accepts: [categoryId], minCondition, capacity }
     settings: { capacityCuft: 1600, cap: 3, seed: '' },
     log: [],
     nextNo: 1,
@@ -108,44 +110,109 @@ export function applyLottery(state, seed, now = new Date().toISOString()) {
   return { ...s, log: stamp(s, `Lottery seed "${seed}": ${result.assignments.length} items to ${new Set(result.assignments.map((a) => a.studentId)).size} students`, now) };
 }
 
-/** Simulated demo: one residence hall's move-out. Clearly labelled as simulated in the UI. */
-export function demoState(seed = 'demo-hall-2027') {
+export function sendToPartner(state, itemId, partnerId, now = new Date().toISOString()) {
+  const it = state.items.find((i) => i.id === itemId);
+  const p = state.partners.find((x) => x.id === partnerId);
+  if (!it) throw new Error(`No item ${itemId}`);
+  if (!p) throw new Error(`No partner ${partnerId}`);
+  const why = rejectReason(p, it, partnerLoad(state.items));
+  if (why) throw new Error(why);
+  const s = setStatus(state, itemId, 'partner', now);
+  return { ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, partnerId } : i)), log: stamp(s, `${itemId} → ${p.name}`, now) };
+}
+
+/** After move-in: everything still in storage and unreserved goes to the first partner that accepts it. */
+export function routeLeftovers(state, now = new Date().toISOString()) {
+  let s = state;
+  const unrouted = [];
+  for (const it of state.items.filter((i) => i.status === 'received')) {
+    const p = suggestPartner(s.partners, it, s.items);
+    if (p) s = sendToPartner(s, it.id, p.id, now);
+    else unrouted.push(it.id);
+  }
+  return { state: { ...s, log: stamp(s, `Leftovers routed; ${unrouted.length} items have no partner`, now) }, unrouted };
+}
+
+export function addPartner(state, { name, accepts, minCondition = 'worn', capacity = 50 }) {
+  const clean = String(name || '').trim();
+  if (!clean) throw new Error('Partner name required');
+  if (!accepts || !accepts.length) throw new Error('Pick at least one category');
+  accepts.forEach(byId);
+  if (!CONDITIONS.includes(minCondition)) throw new Error('Bad condition');
+  const cap = Number(capacity);
+  if (!(cap > 0)) throw new Error('Capacity must be positive');
+  const id = `P${state.partners.reduce((m, p) => Math.max(m, Number(p.id.slice(1)) || 0), 0) + 1}`;
+  return { ...state, partners: [...state.partners, { id, name: clean, accepts: [...accepts], minCondition, capacity: cap }] };
+}
+
+export function removePartner(state, partnerId) {
+  if (state.items.some((i) => i.partnerId === partnerId)) throw new Error('Partner already received items; keep it for the record');
+  return { ...state, partners: state.partners.filter((p) => p.id !== partnerId) };
+}
+
+// Simulation weights: relative frequency of categories in a move-out, and how much incoming students want each.
+const MOVEOUT_MIX = { textbook: 10, clothing_bag: 9, bedding: 7, storage_bin: 7, small_plastics: 6, desk_lamp: 5, kitchenware: 5, small_appliance: 4, fan: 4, mini_fridge: 3, microwave: 3, rug: 3, peripheral: 3, side_table: 2, bookshelf: 2, desk_chair: 2, mirror: 2, mattress_topper: 2, monitor_tv: 1.5, futon: 1, laptop_tablet: 0.5, printer: 1, wood_furniture: 1 };
+const DEMAND = { mini_fridge: 10, microwave: 8, desk_lamp: 6, storage_bin: 6, fan: 6, rug: 5, bookshelf: 5, side_table: 4, desk_chair: 5, mirror: 4, monitor_tv: 5, small_appliance: 4, kitchenware: 3, bedding: 2, textbook: 2, small_plastics: 3, futon: 3, laptop_tablet: 6, printer: 2, peripheral: 2, wood_furniture: 2, clothing_bag: 1, mattress_topper: 1 };
+
+/**
+ * Simulated move-out of one residence hall (clearly labelled as simulated in the UI).
+ * Defaults: 300 residents, 55% pledge something, 1–4 items each; 140 incoming students sign up.
+ */
+export function demoState({ seed = 'demo-hall-2027', residents = 300, participation = 0.55, incoming = 140 } = {}) {
   const rng = mulberry32(seedFromString(seed));
-  const pickCat = () => {
-    const weights = { textbook: 6, bedding: 4, clothing_bag: 4, storage_bin: 4, small_plastics: 3, desk_lamp: 3, mini_fridge: 2, microwave: 2, fan: 2, rug: 2, bookshelf: 2, side_table: 2, desk_chair: 2, monitor_tv: 1, peripheral: 2, small_appliance: 2, kitchenware: 2, mirror: 1, mattress_topper: 1, futon: 1, laptop_tablet: 1, printer: 1, wood_furniture: 1 };
-    const total = Object.values(weights).reduce((a, b) => a + b, 0);
+  const weighted = (table, allowed = Object.keys(table)) => {
+    const total = allowed.reduce((a, k) => a + (table[k] || 0), 0);
     let r = rng() * total;
-    for (const [k, w] of Object.entries(weights)) { if ((r -= w) < 0) return k; }
-    return 'textbook';
+    for (const k of allowed) { if ((r -= table[k] || 0) < 0) return k; }
+    return allowed[allowed.length - 1];
   };
   const t0 = '2027-05-10T12:00:00.000Z';
-  let s = emptyState();
+  let s = { ...emptyState(), partners: demoPartners(), slots: [...makeSlots({ date: '2027-08-20', capacity: 8 }), ...makeSlots({ date: '2027-08-21', capacity: 8 })] };
   const drops = ['North Hall lobby', 'North Hall basement', 'South Hall loading dock'];
-  for (let i = 0; i < 90; i++) {
-    s = addItem(s, { categoryId: pickCat(), condition: ['like new', 'good', 'good', 'worn'][Math.floor(rng() * 4)], donor: `Resident ${100 + i}`, dropPoint: drops[i % 3] }, t0);
+  for (let r = 0; r < residents; r++) {
+    if (rng() >= participation) continue;
+    const n = 1 + Math.floor(rng() * 4);
+    for (let k = 0; k < n; k++) {
+      s = addItem(s, { categoryId: weighted(MOVEOUT_MIX), condition: ['like new', 'good', 'good', 'good', 'worn', 'worn'][Math.floor(rng() * 6)], donor: `Room ${['N', 'S'][r % 2]}-${100 + Math.floor(r / 2)}`, dropPoint: drops[r % 3] }, t0);
+    }
   }
-  // Most pledged items reach the intake desk; a few are unusable.
+  // Intake: most pledges arrive; some are unusable; a few never show up (stay "listed").
   for (const it of s.items) {
     const r = rng();
-    if (r < 0.85) s = setStatus(s, it.id, 'received', t0);
-    else if (r < 0.9) s = setStatus(s, it.id, 'landfill', t0);
+    if (r < 0.86) s = setStatus(s, it.id, 'received', t0);
+    else if (r < 0.92) s = setStatus(s, it.id, 'landfill', t0);
   }
-  // Spot-weigh a sample at intake (simulated scale readings inside the table range).
-  for (const it of s.items.filter((i) => i.status === 'received').slice(0, 30)) {
+  // Spot-weigh up to 3 items per category (simulated scale readings inside the table range).
+  const perCat = {};
+  for (const it of s.items.filter((i) => i.status === 'received')) {
+    if ((perCat[it.categoryId] = (perCat[it.categoryId] || 0) + 1) > 3) continue;
     const c = byId(it.categoryId);
     s = addWeighing(s, it.id, Math.round((c.lbsLow + rng() * (c.lbsHigh - c.lbsLow)) * 10) / 10, t0);
   }
-  // Bulky or surplus items already handed to partner organizations during move-out week.
-  for (const it of s.items.filter((i) => i.status === 'received').slice(-14)) s = setStatus(s, it.id, 'partner', t0);
-  const names = ['Ava', 'Ben', 'Chen', 'Dara', 'Eli', 'Fatima', 'Gus', 'Hana', 'Ivan', 'Jun', 'Kofi', 'Lena', 'Mateo', 'Nia', 'Omar', 'Priya', 'Quinn', 'Rosa', 'Sam', 'Tariq'];
-  for (const n of names) s = addStudent(s, n, t0);
-  const stock = s.items.filter((i) => i.status === 'received').map((i) => i.id);
+  // Move-out week: storage is tight, so about a third of the bulky furniture goes straight to the furniture bank.
+  for (const it of s.items.filter((i) => i.status === 'received' && byId(i.categoryId).group === 'Furniture')) {
+    if (rng() < 0.35 && !rejectReason(s.partners[1], it, partnerLoad(s.items))) s = sendToPartner(s, it.id, 'P2', t0);
+  }
+  // Incoming students star 2–6 items, weighted toward what new residents actually look for.
+  for (let k = 0; k < incoming; k++) s = addStudent(s, `Student ${k + 1}`, t0);
+  const byCat = {};
+  for (const it of s.items.filter((i) => i.status === 'received')) (byCat[it.categoryId] = byCat[it.categoryId] || []).push(it.id);
+  const cats = Object.keys(byCat);
   s = {
     ...s,
-    students: s.students.map((st) => ({ ...st, wishes: Array.from({ length: 4 }, () => stock[Math.floor(rng() * stock.length)]).filter((v, i, a) => a.indexOf(v) === i) })),
+    students: s.students.map((st) => {
+      const wishes = [];
+      const want = 2 + Math.floor(rng() * 5);
+      for (let t = 0; t < want * 3 && wishes.length < want; t++) {
+        const pool = byCat[weighted(DEMAND, cats)];
+        const pick = pool[Math.floor(rng() * pool.length)];
+        if (!wishes.includes(pick)) wishes.push(pick);
+      }
+      return { ...st, wishes };
+    }),
   };
-  // Demo hall rents fewer pods than it needs, so the overflow warning is visible.
-  return { ...s, settings: { ...s.settings, capacityCuft: 250 } };
+  // Booked storage is a little short of the projection, so the organizer sees the warning early.
+  return { ...s, settings: { ...s.settings, capacityCuft: 1200 } }; // one 16-ft + one 8-ft container booked
 }
 
 export function catalogGroups() {

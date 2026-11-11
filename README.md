@@ -22,12 +22,12 @@ The same pain points repeat in these reports: **storage overflows**, **weights a
 
 One offline-first web app with four stations along the chain:
 
-1. **Move-out** — a resident pledges an item (category, condition, optional photo) and gets a code like `MR-0042` to tape on it.
-2. **Intake desk** — volunteers in basements and loading docks (often without signal) receive items, mark unusable ones, hand bulky ones to partners, and **spot-weigh** a few per category.
+1. **Move-out** — a resident pledges an item (category, condition, optional photo) and gets a code like `MR-0042` plus a QR label to tape on it.
+2. **Intake desk** — volunteers in basements and loading docks (often without signal) scan a label with the phone's own camera to open that item, receive it, mark it unusable, **spot-weigh** a few per category, or hand it to the partner the rulebook suggests.
 3. **Move-in** — incoming students star the items they want, *ranked*, and book a pickup slot. No refresh-racing.
-4. **Organizer** — storage volume vs capacity (now and projected from pledges), a **published-seed lottery**, slot auto-assignment, JSON/CSV export.
+4. **Organizer** — storage volume vs capacity (now and projected from pledges), a **published-seed lottery**, slot auto-assignment, a **partner rulebook** (category, minimum condition, capacity) that routes leftovers after move-in, printable QR label sheets, JSON/CSV export.
 
-Plus an **Impact report**: diverted pounds as an interval, CO₂e avoided with EPA WARM v16 factors, reuse rate, line-by-line basis.
+Plus an **Impact report**: diverted pounds as an interval, CO₂e avoided with EPA WARM v16 factors, reuse rate, where every pound went (students vs each partner), line-by-line basis.
 
 ## What's different (vs. existing projects)
 
@@ -41,6 +41,8 @@ Plus an **Impact report**: diverted pounds as an interval, CO₂e avoided with E
 | CO₂e | **EPA WARM v16, per material, cited** | — | — |
 | Storage overflow warning (cu ft) | **✓** | — | — |
 | Works offline at the intake desk | **PWA, local-first** | — | — |
+| QR labels, scanned with any phone camera | **✓** | — | — |
+| Partner rules: category, condition, capacity | **✓** | — | Category rules per org |
 | Needs a cloud AI API key | — | — | Gemini |
 
 Marketplace apps (CampusSwap, MoveOut Market, Penn Furniture Exchange, Buzz Bazaar) do student-to-student selling; Move-Out Relay is for the program that runs the collection. The same table is in the app under **Why Relay**.
@@ -73,7 +75,19 @@ Source: [EPA WARM documentation chapters](https://www.epa.gov/waste-reduction-mo
 - Categories WARM v16 does not model (textiles, small appliances, mixed-material furniture, mirrors) count toward pounds but get **no** CO₂e claim; the report shows how many pounds that is.
 - Flat-pack furniture uses the WARM MDF factor as a proxy; this is labelled in the catalog.
 - Per-item weight ranges are typical retail specs for dorm-sized products and are meant to be replaced by intake scale readings.
-- The demo hall (90 items, 20 incoming students) is **simulated**, including its scale readings.
+- The demo hall is **simulated**, including its scale readings (see below).
+- The QR encoder is our own dependency-free implementation (byte mode, versions 1–5). Its Reed–Solomon output is tested against the published "HELLO WORLD" 1-M example and its format bits against the standard table; a scan with a real phone camera is still to be done.
+
+## The simulated demo hall
+
+**Organizer → Load simulated demo hall** builds one residence hall's season from a fixed seed (`src/core/store.js`, `demoState`):
+- 300 residents, 55% pledge something, 1–4 items each → **436 pledged items** (~5,500 lb at table midpoints, ~18 lb per resident). For scale: UW SCRAM 2025 diverted 59,718 lb from 8,800 residents, about 6.8 lb per resident.
+- At intake 86% arrive, 6% are unusable, the rest never show up; up to 3 items per category are spot-weighed (68 readings).
+- About a third of bulky furniture goes straight to the furniture bank during move-out week.
+- 140 incoming students wish for 2–6 items each, weighted toward what new residents look for (mini fridges, microwaves, lamps, storage).
+- Booked storage: 1,200 cu ft, which the projection flags at 92%.
+
+Running the season end to end (lottery seed `2027-08-01`, cap 3, all reserved items picked up, leftovers routed) gives: 207 items to 131 students, 9 students unmet; 337 items diverted, **3,990–5,083 lb** (best 4,537 lb), **3.63–4.81 t CO₂e**, 91% reuse rate; 30 items (mostly foam mattress toppers) have no partner. This run is a unit test (`demo: full season runs end to end at hall scale`).
 
 ## How we measure success
 
@@ -90,10 +104,11 @@ No build step, no dependencies.
 
 ```bash
 node tools/serve.mjs 5178        # then open http://127.0.0.1:5178/
-node --test test/*.test.js       # 18 unit tests: weights, CO2e, lottery, slots, state transitions
+node --test test/*.test.js       # 26 unit tests: weights, CO2e, lottery, slots, partners, QR encoder, state
 node tools/offline-check.mjs "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
                                  # headless browser: installs the service worker, cuts the network,
-                                 # reloads, pledges an item offline, checks the impact report
+                                 # reloads, pledges an item offline, checks the impact report,
+                                 # QR deep link and label sheet (9 checks)
 ```
 
 Any static host works (GitHub Pages included). Data lives in the browser's `localStorage`; use **Organizer → Export JSON / Import JSON** to move it between devices.
@@ -107,6 +122,8 @@ src/data/warm.js      EPA WARM v16 factors with exhibit references
 src/core/impact.js    weight interval, CO2e, storage use
 src/core/allocate.js  seeded lottery with serpentine rounds
 src/core/slots.js     pickup slots with capacity
+src/core/partners.js  partner rulebook and routing
+src/core/qr.js        dependency-free QR encoder (SVG)
 src/core/store.js     state transitions, simulated demo hall
 src/app.js            UI
 test/                 node:test unit tests
@@ -115,8 +132,7 @@ tools/                local server, offline end-to-end check
 
 ## Roadmap
 
-- QR labels and camera scanning at the intake desk
-- Partner rulebook (who accepts what, how much) with automatic routing
+- Scan-test printed labels with real phones (iOS + Android camera apps)
 - Multi-device sync without a paid backend
 - A small real weighing experiment to replace simulated readings
 

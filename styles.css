@@ -73,3 +73,18 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .foot { text-align: center; color: var(--muted); font-size: .78rem; padding: 1.5rem 1rem 2rem; }
 @media (max-width: 560px) { .bigcode { font-size: 1.5rem; } .kpi .v { font-size: 1.35rem; } }
 @media (max-width: 560px) { .top { flex-wrap: wrap; } .top .tag { display: none; } }
+/* Narrow screens: all six stations visible at once as a 3x2 grid, no horizontal scrolling. */
+@media (max-width: 560px) {
+  .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: .3rem; padding: .4rem .5rem; overflow: visible; }
+  .tabs button { padding: .45rem .2rem; font-size: .85rem; text-align: center; background: var(--bg); }
+}
+.qrbox { display: flex; gap: .8rem; align-items: center; margin: .6rem 0; }
+.qrbox svg { flex: none; }
+.labels { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.label { display: flex; gap: .5rem; align-items: center; background: #fff; border: 1px dashed #999; border-radius: 6px; padding: .3rem; font-size: .8rem; break-inside: avoid; }
+.label svg { flex: none; }
+@media print {
+  .top, .tabs, .foot, #toast, .noprint { display: none !important; }
+  body, main { background: #fff; padding: 0; max-width: none; }
+  .labels { grid-template-columns: repeat(3, 1fr); }
+}
