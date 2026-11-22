@@ -1,34 +1,45 @@
-// One flow, three settings. A context only changes wording, visible categories and drop points.
+// One flow, four settings. A setting changes wording, visible categories, drop points and how
+// givers are grouped on the honors board (floor, class, street...).
 export const CONTEXTS = {
   dorm: {
     label: 'Residence hall',
     event: 'move-out',
-    giver: 'resident',
     receivers: 'incoming students',
-    tabs: { moveout: 'Give · Swap · Store', movein: 'Move-in' },
+    tabs: { movein: 'Move-in' },
     groups: ['Appliances', 'Electronics', 'Furniture', 'Storage', 'Textiles', 'Books & misc'],
     drops: ['North Hall lobby', 'North Hall basement', 'South Hall loading dock'],
     blurb: 'Residents moving out give, swap or store; incoming students claim by lottery in August.',
+    groupOf: (name) => (/^Room N-(\d)/.exec(name) ? `North Hall floor ${/^Room N-(\d)/.exec(name)[1]}` : /^Room S-(\d)/.exec(name) ? `South Hall floor ${/^Room S-(\d)/.exec(name)[1]}` : /^Returning/.test(name) ? 'Returning residents' : ''),
   },
   school: {
     label: 'School',
     event: 'end of year',
-    giver: 'student, family or staff member',
-    receivers: "next year's students and other classrooms",
-    tabs: { moveout: 'Give · Swap · Store', movein: 'Next class' },
+    receivers: "next year's students",
+    tabs: { movein: 'Next class' },
     groups: ['School', 'Books & misc', 'Electronics', 'Furniture', 'Storage', 'Textiles'],
     drops: ['Front office', 'Gym foyer', 'Science wing storeroom'],
     blurb: 'Graduating classes pass on uniforms, textbooks and calculators; labs and offices that move pass on furniture and equipment.',
+    groupOf: (name) => (/^Senior (\d+)/.exec(name) ? `Homeroom 12-${String.fromCharCode(65 + (Number(/^Senior (\d+)/.exec(name)[1]) % 8))}` : /department/i.test(name) ? 'Staff & departments' : /^Band/.test(name) ? 'Band' : ''),
   },
   home: {
-    label: 'Neighborhood',
-    event: 'move or clear-out',
-    giver: 'household',
+    label: 'Households',
+    event: 'move',
     receivers: 'neighbors',
-    tabs: { moveout: 'Give · Swap · Store', movein: 'Neighbors' },
+    tabs: { movein: 'Neighbors' },
     groups: ['Kids & home', 'Furniture', 'Appliances', 'Electronics', 'Storage', 'Textiles', 'Books & misc'],
-    drops: ['Community center', 'Garage at No. 14', 'Pickup from your porch'],
-    blurb: "Families moving house or clearing out outgrown kids' things swap and pass them to neighbors.",
+    drops: ['Garage at No. 14', 'Pickup from your porch', 'Community center'],
+    blurb: "Families moving house store things through the gap between homes, and pass outgrown kids' things to neighbors.",
+    groupOf: (name) => (/^House (\d+)/.exec(name) ? (Number(/^House (\d+)/.exec(name)[1]) <= 30 ? 'Maple Street' : 'Oak Street') : /moving/i.test(name) ? 'Moving families' : ''),
+  },
+  community: {
+    label: 'Community center',
+    event: 'reuse day',
+    receivers: 'residents',
+    tabs: { movein: 'Residents' },
+    groups: ['Kids & home', 'Furniture', 'Appliances', 'Electronics', 'Storage', 'Textiles', 'Books & misc', 'School'],
+    drops: ['Main hall', 'Repair café table', 'Loading bay'],
+    blurb: 'A seasonal reuse day: residents bring things, the repair café fixes what it can, residents and charities take the rest.',
+    groupOf: (name) => (/^Household (\d+)/.exec(name) ? `Block ${String.fromCharCode(65 + (Number(/^Household (\d+)/.exec(name)[1]) % 5))}` : /library|church|club/i.test(name) ? 'Local groups' : ''),
   },
 };
 

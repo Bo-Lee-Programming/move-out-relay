@@ -88,6 +88,19 @@ try {
   await sleep(1200);
   check('QR deep link opens intake on that item offline', (await evaluate(`[...document.querySelectorAll('td.code')].map((t) => t.textContent).join(',')`)) === 'MR-0001');
 
+  await send('Page.navigate', { url: url + '#organizer' });
+  await sleep(1200);
+  const season = await evaluate(`(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    window.confirm = () => true;
+    document.querySelector('[data-act=demo][data-id=school]').click(); await wait(300);
+    let n = 0;
+    while (document.querySelector('[data-act=phase]') && n < 10) { document.querySelector('[data-act=phase]').click(); n++; await wait(200); }
+    document.querySelector('[data-tab=impact]').click(); await wait(200);
+    return { phases: n, honors: !!document.querySelector('.badge'), lbs: document.querySelector('.kpi .v').textContent };
+  })()`);
+  check('whole simulated season plays offline (6 phases, report and honors)', season.phases === 6 && season.honors && season.lbs.includes('lb'), JSON.stringify(season));
+
   await send('Page.navigate', { url: url + '#labels' });
   await sleep(1500);
   check('label sheet renders QR codes offline', (await evaluate(`document.querySelectorAll('.label svg path').length`)) > 0);

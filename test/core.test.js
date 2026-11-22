@@ -6,7 +6,8 @@ import { WARM, avoidedPerShortTon } from '../src/data/warm.js';
 import { categoryModel, weightRange, impactReport, storageUse, projectedStorage } from '../src/core/impact.js';
 import { runLottery, mulberry32, shuffle } from '../src/core/allocate.js';
 import { makeSlots, bookSlot, slotLoad, autoAssign, cancelSlot } from '../src/core/slots.js';
-import { emptyState, addItem, setStatus, addWeighing, addStudent, toggleWish, moveWish, applyLottery, demoState, sendToPartner, routeLeftovers, addPartner, removePartner } from '../src/core/store.js';
+import { emptyState, addItem, setStatus, addWeighing, addStudent, toggleWish, moveWish, applyLottery, sendToPartner, routeLeftovers, addPartner, removePartner } from '../src/core/store.js';
+import { demoState } from '../src/core/demo.js';
 import { suggestPartner, rejectReason, demoPartners } from '../src/core/partners.js';
 
 const item = (id, categoryId, status) => ({ id, categoryId, status });

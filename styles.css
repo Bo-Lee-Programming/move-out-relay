@@ -116,3 +116,15 @@ details ul { margin: .3rem 0 0 1rem; padding: 0; }
   .tabs button { font-size: .78rem; }
   .modes { grid-template-columns: 1fr; }
 }
+/* Platform: season timeline, honors, repair, receipts */
+.timeline { list-style: none; margin: .4rem 0; padding: 0; display: grid; gap: .35rem; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.timeline li { border: 1px solid var(--line); border-radius: 8px; padding: .45rem .55rem; font-size: .85rem; background: #fff; }
+.timeline li.done { background: var(--brand-2); border-color: var(--brand); }
+.timeline li.done b::before { content: "✓ "; color: var(--brand); }
+.timeline li.next { border: 2px solid var(--brand); }
+.badge { display: inline-block; font-size: .72rem; font-weight: 600; padding: .05rem .45rem; border-radius: 999px; background: #fff4d6; color: #7a5200; border: 1px solid #f2c14e; margin: .1rem .1rem 0 0; }
+.gap { color: var(--bad); }
+.kpis.small .kpi .v { font-size: 1.25rem; }
+.receipt h2 { font-size: 1.3rem; }
+@media print { .receipt { border: 0; } }
+@media (max-width: 560px) { .tabs { grid-template-columns: repeat(3, 1fr); } }

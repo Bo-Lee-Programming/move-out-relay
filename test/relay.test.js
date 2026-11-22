@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { sha256 } from '../src/core/sha256.js';
 import {
   emptyState, addItem, setStatus, proposeSwap, acceptSwap, declineSwap, makeGive, verifyLedger, donorReport,
-  applyLottery, addStudent, toggleWish, routeLeftovers, DEMOS, DEMO_PIN,
+  applyLottery, addStudent, toggleWish, routeLeftovers,
 } from '../src/core/store.js';
 import { impactReport, storageUse } from '../src/core/impact.js';
+import { DEMOS } from '../src/core/demo.js';
+import { runWholeSeason } from '../src/core/season.js';
 import { CATALOG, byId } from '../src/data/catalog.js';
 import { CONTEXTS } from '../src/data/contexts.js';
 import { WARM } from '../src/data/warm.js';
@@ -117,19 +119,19 @@ test('donor report: "where did my things go"', () => {
   assert.equal(donorReport(s, ''), null);
 });
 
-test('all three demos run a full season with an intact custody ledger', () => {
+test('all four demos play a full season with an intact custody ledger', () => {
   for (const [name, make] of Object.entries(DEMOS)) {
     let s = make();
     assert.equal(s.settings.context, name);
-    assert.ok(s.swaps.some((x) => x.status === 'accepted'), `${name} has swaps`);
-    assert.ok(s.items.some((i) => i.status === 'stored'), `${name} has storage`);
-    s = applyLottery(s, '2027-08-01');
-    for (const it of s.items.filter((i) => i.status === 'reserved')) s = setStatus(s, it.id, 'claimed', T, { by: 'V', pin: DEMO_PIN });
-    for (const it of s.items.filter((i) => i.status === 'stored')) s = setStatus(s, it.id, 'returned', T, { by: 'V', pin: DEMO_PIN });
-    s = routeLeftovers(s, T).state;
+    assert.ok(s.items.some((i) => i.status === 'stored'), name);
+    assert.ok(s.items.some((i) => i.status === 'repair'), name);
+    s = runWholeSeason(s);
+    assert.ok(s.swaps.some((x) => x.status === 'accepted'), name);
     const r = impactReport(s.items, s.weighings);
     assert.ok(r.lbs.low > 500 && r.lbs.low < r.lbs.high, name);
-    assert.ok(r.keptInUse.count > 0, name);
+    assert.ok(r.keptInUse.count > 0 && r.rescuedByRepair.count > 0, name);
+    assert.equal(s.items.filter((i) => ['repair', 'reserved', 'stored'].includes(i.status)).length, 0, name);
+    assert.ok(s.batches.length && s.batches.every((b) => b.status === 'handed'), name);
     assert.ok(verifyLedger(s.ledger).ok, name);
   }
 });

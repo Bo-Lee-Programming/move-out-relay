@@ -1,15 +1,16 @@
 // App state and pure transitions. The UI persists the state object to localStorage.
 import { byId, CATALOG } from '../data/catalog.js';
-import { runLottery, mulberry32, seedFromString } from './allocate.js';
+import { runLottery } from './allocate.js';
 import { makeSlots } from './slots.js';
-import { partnerLoad, rejectReason, suggestPartner, demoPartners } from './partners.js';
+import { partnerLoad, rejectReason, suggestPartner } from './partners.js';
 import { sha256 } from './sha256.js';
 import { weightRange } from './impact.js';
+import { pickZone } from './warehouse.js';
 
-export const STATUSES = ['listed', 'received', 'reserved', 'claimed', 'partner', 'swapped', 'stored', 'returned', 'landfill'];
+export const STATUSES = ['listed', 'received', 'repair', 'reserved', 'claimed', 'partner', 'swapped', 'stored', 'returned', 'recycled', 'landfill'];
 export const CONDITIONS = ['like new', 'good', 'worn'];
 export const MODES = ['give', 'swap', 'store'];
-export const SCHEMA = 3;
+export const SCHEMA = 4;
 
 export function emptyState(context = 'dorm') {
   return {
@@ -23,13 +24,20 @@ export function emptyState(context = 'dorm') {
     partners: [],      // rulebook: { id, name, accepts: [categoryId], minCondition, capacity }
     swaps: [],         // { id, offerItemId, forItemId, status: open|accepted|declined, at }
     ledger: [],        // hash-chained custody records for protected items
+    zones: [],         // warehouse zones: { id, name, cuft, kind: relay|owner|repair }
+    volunteers: [],    // { id, name }
+    shifts: [],        // { id, date, start, end, role, place, need }
+    signups: {},       // shiftId -> [volunteerId]
+    attended: {},      // shiftId -> [volunteerId]
+    batches: [],       // partner handoff batches: { id, partnerId, status: open|handed, handedAt, signedBy }
+    season: null,      // simulated season runner position
     settings: { capacityCuft: 1600, cap: 3, seed: '', context },
     log: [],
     nextNo: 1,
   };
 }
 
-function stamp(state, msg, now) {
+export function stamp(state, msg, now) {
   return [...state.log, { at: now, msg }].slice(-200);
 }
 
@@ -77,11 +85,12 @@ export function addItem(state, { categoryId, condition = 'good', donor = '', dro
 }
 
 const ALLOWED = {
-  listed: ['received', 'stored', 'landfill'],
-  received: ['reserved', 'partner', 'landfill'],
+  listed: ['received', 'stored', 'repair', 'landfill'],
+  received: ['reserved', 'partner', 'repair', 'landfill'],
+  repair: ['received', 'recycled', 'landfill'],
   reserved: ['claimed', 'received', 'partner'],
   stored: ['returned', 'received'],
-  claimed: [], partner: [], swapped: [], returned: [], landfill: [],
+  claimed: [], partner: [], swapped: [], returned: [], recycled: [], landfill: [],
 };
 
 /**
@@ -104,6 +113,11 @@ export function setStatus(state, itemId, status, now = new Date().toISOString(),
     const next = { ...i, status, history: [...i.history, { at: now, status, ...(String(by).trim() ? { by: String(by).trim() } : {}) }] };
     if (status === 'received' || status === 'partner') delete next.reservedFor;
     if (it.status === 'stored' && status === 'received') next.mode = 'give'; // owner released it to the relay
+    if (['received', 'stored', 'repair'].includes(status)) {
+      const kind = status === 'stored' ? 'owner' : status === 'repair' ? 'repair' : 'relay';
+      const cur = state.zones?.find((z) => z.id === i.zone);
+      if (!cur || cur.kind !== kind || it.status === 'listed') next.zone = pickZone(state, i, status);
+    }
     return next;
   });
   let s = { ...state, items, log: stamp(state, `${itemId} ${it.status} → ${status}`, now) };
@@ -230,8 +244,31 @@ export function sendToPartner(state, itemId, partnerId, now = new Date().toISOSt
   if (!p) throw new Error(`No partner ${partnerId}`);
   const why = rejectReason(p, it, partnerLoad(state.items));
   if (why) throw new Error(why);
-  const s = setStatus(state, itemId, 'partner', now, { by: by || (isProtected(it) ? `handed to ${p.name}` : '') });
-  return { ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, partnerId } : i)), log: stamp(s, `${itemId} → ${p.name}`, now) };
+  let s = setStatus(state, itemId, 'partner', now, { by: by || (isProtected(it) ? `routed to ${p.name}` : '') });
+  let batch = s.batches.find((b) => b.partnerId === partnerId && b.status === 'open');
+  if (!batch) {
+    batch = { id: `B-${String(s.batches.length + 1).padStart(2, '0')}`, partnerId, status: 'open', openedAt: now };
+    s = { ...s, batches: [...s.batches, batch] };
+  }
+  return { ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, partnerId, batchId: batch.id, awaitingPickup: true } : i)), log: stamp(s, `${itemId} → ${p.name} (batch ${batch.id})`, now) };
+}
+
+/** The partner collects a batch: someone from the partner signs, protected items get a custody record. */
+export function handOverBatch(state, batchId, signedBy, now = new Date().toISOString(), { by = '' } = {}) {
+  const b = state.batches.find((x) => x.id === batchId);
+  if (!b || b.status !== 'open') throw new Error('No open batch');
+  const who = String(signedBy || '').trim();
+  if (!who) throw new Error('Name of the person collecting for the partner');
+  let s = state;
+  for (const it of state.items.filter((i) => i.batchId === batchId)) {
+    if (isProtected(it)) s = { ...s, ledger: custody(s, it, 'partner', 'handed', `${by || 'organizer'} → ${who}`, now) };
+  }
+  s = {
+    ...s,
+    items: s.items.map((i) => (i.batchId === batchId ? { ...i, awaitingPickup: false } : i)),
+    batches: s.batches.map((x) => (x.id === batchId ? { ...x, status: 'handed', handedAt: now, signedBy: who, handedBy: String(by || '').trim() } : x)),
+  };
+  return { ...s, log: stamp(s, `Batch ${batchId} collected by ${who}`, now) };
 }
 
 /** After move-in: everything still in storage and unreserved goes to the first partner that accepts it. */
@@ -262,182 +299,6 @@ export function removePartner(state, partnerId) {
   if (state.items.some((i) => i.partnerId === partnerId)) throw new Error('Partner already received items; keep it for the record');
   return { ...state, partners: state.partners.filter((p) => p.id !== partnerId) };
 }
-
-/// ---------- simulated demos (clearly labelled as simulated in the UI) ----------
-
-/** PIN used for every protected item in the simulated demos, so a presenter can show a return. */
-export const DEMO_PIN = '2468';
-const STAFF = 'Intake volunteer';
-
-function simulate(o) {
-  const rng = mulberry32(seedFromString(o.seed));
-  const weighted = (table, allowed = Object.keys(table)) => {
-    const total = allowed.reduce((a, k) => a + (table[k] || 0), 0);
-    let r = rng() * total;
-    for (const k of allowed) { if ((r -= table[k] || 0) < 0) return k; }
-    return allowed[allowed.length - 1];
-  };
-  const t0 = o.t0;
-  let s = { ...emptyState(o.context), partners: o.partners, slots: o.slots };
-  const cond = () => ['like new', 'good', 'good', 'good', 'worn', 'worn'][Math.floor(rng() * 6)];
-
-  // Givers pledge items; some categories are often listed for swapping, some are flagged valuable.
-  for (const g of o.givers) {
-    for (let r = 0; r < g.count; r++) {
-      if (rng() >= g.participation) continue;
-      const n = g.fixed || 1 + Math.floor(rng() * g.perMax);
-      for (let k = 0; k < n; k++) {
-        const categoryId = weighted(g.mix);
-        const mode = rng() < (o.swapShare?.[categoryId] || 0) ? 'swap' : 'give';
-        const valuable = (o.valuable || []).includes(categoryId);
-        s = addItem(s, { categoryId, condition: cond(), donor: g.donor(r), dropPoint: o.drops[r % o.drops.length], mode, valuable, pin: valuable ? DEMO_PIN : '', wants: mode === 'swap' ? (o.wants?.[categoryId] || 'anything similar') : '' }, t0);
-      }
-    }
-  }
-  // Intake: most pledges arrive; some are unusable; a few never show up (stay "listed").
-  for (const it of s.items) {
-    const r = rng();
-    const by = isProtected(it) ? STAFF : '';
-    if (r < o.arrive) s = setStatus(s, it.id, 'received', t0, { by });
-    else if (r < o.arrive + o.unusable && !it.valuable) s = setStatus(s, it.id, 'landfill', t0, { by });
-  }
-  // Spot-weigh up to 3 items per category (simulated scale readings inside the table range).
-  const perCat = {};
-  for (const it of s.items.filter((i) => i.status === 'received')) {
-    if ((perCat[it.categoryId] = (perCat[it.categoryId] || 0) + 1) > 3) continue;
-    const c = byId(it.categoryId);
-    s = addWeighing(s, it.id, Math.round((c.lbsLow + rng() * (c.lbsHigh - c.lbsLow)) * 10) / 10, t0);
-  }
-  // Bulky items that storage cannot hold go straight to a partner during the event.
-  if (o.early) {
-    for (const it of s.items.filter((i) => i.status === 'received' && i.mode === 'give' && byId(i.categoryId).group === o.early.group)) {
-      const p = s.partners[o.early.partner];
-      if (rng() < o.early.share && !rejectReason(p, it, partnerLoad(s.items))) s = sendToPartner(s, it.id, p.id, t0);
-    }
-  }
-  // Swaps: someone else offers one of their own pledged items; most offers are accepted.
-  for (const want of s.items.filter((i) => i.mode === 'swap' && i.status === 'received')) {
-    if (rng() >= o.swapMatch) continue;
-    const cur = s.items.find((i) => i.id === want.id);
-    if (cur.status !== 'received') continue;
-    const pool = s.items.filter((i) => i.status === 'received' && i.donor !== want.donor && i.id !== want.id && i.mode !== 'store'
-      && (i.mode === 'swap' ? true : byId(i.categoryId).group === byId(want.categoryId).group));
-    if (!pool.length) continue;
-    const offer = pool[Math.floor(rng() * pool.length)];
-    s = proposeSwap(s, offer.id, want.id, t0);
-    if (rng() < 0.8) s = acceptSwap(s, s.swaps.at(-1).id, t0, { by: STAFF });
-  }
-  // Short-term storage: owners leave things to collect later, protected by a PIN.
-  if (o.store) {
-    for (let k = 0; k < o.store.count; k++) {
-      s = addItem(s, { categoryId: weighted(o.store.mix), condition: cond(), donor: o.store.owner(k), dropPoint: o.drops[k % o.drops.length], mode: 'store', returnBy: o.store.returnBy, pin: DEMO_PIN }, t0);
-      s = setStatus(s, s.items.at(-1).id, 'stored', t0, { by: STAFF });
-    }
-  }
-  // People who want things star 2–6 given items, weighted toward what they actually look for.
-  for (let k = 0; k < o.receivers.count; k++) s = addStudent(s, o.receivers.name(k), t0);
-  const byCat = {};
-  for (const it of s.items.filter((i) => i.status === 'received' && i.mode === 'give')) (byCat[it.categoryId] = byCat[it.categoryId] || []).push(it.id);
-  const cats = Object.keys(byCat);
-  s = {
-    ...s,
-    students: s.students.map((st) => {
-      const wishes = [];
-      const want = 2 + Math.floor(rng() * 5);
-      for (let t = 0; t < want * 3 && wishes.length < want && cats.length; t++) {
-        const pool = byCat[weighted(o.receivers.demand, cats)];
-        const pick = pool[Math.floor(rng() * pool.length)];
-        if (!wishes.includes(pick)) wishes.push(pick);
-      }
-      return { ...st, wishes };
-    }),
-  };
-  return { ...s, settings: { ...s.settings, capacityCuft: o.capacityCuft } };
-}
-
-/**
- * Residence hall: 300 residents, 55% pledge 1–4 items; 25 returning residents store things for the summer;
- * 140 incoming students sign up.
- */
-export function demoState({ seed = 'demo-hall-2027' } = {}) {
-  return simulate({
-    seed, context: 'dorm', t0: '2027-05-10T12:00:00.000Z',
-    partners: demoPartners(),
-    slots: [...makeSlots({ date: '2027-08-20', capacity: 8 }), ...makeSlots({ date: '2027-08-21', capacity: 8 })],
-    drops: ['North Hall lobby', 'North Hall basement', 'South Hall loading dock'],
-    givers: [{
-      count: 300, participation: 0.55, perMax: 4,
-      donor: (r) => `Room ${['N', 'S'][r % 2]}-${100 + Math.floor(r / 2)}`,
-      mix: { textbook: 10, clothing_bag: 9, bedding: 7, storage_bin: 7, small_plastics: 6, desk_lamp: 5, kitchenware: 5, small_appliance: 4, fan: 4, mini_fridge: 3, microwave: 3, rug: 3, peripheral: 3, side_table: 2, bookshelf: 2, desk_chair: 2, mirror: 2, mattress_topper: 2, monitor_tv: 1.5, futon: 1, laptop_tablet: 0.5, printer: 1, wood_furniture: 1 },
-    }],
-    swapShare: { monitor_tv: 0.3, mini_fridge: 0.15, rug: 0.15 },
-    wants: { monitor_tv: 'a desk lamp or storage bins', mini_fridge: 'a microwave', rug: 'a fan or a lamp' },
-    valuable: ['laptop_tablet'],
-    arrive: 0.86, unusable: 0.06,
-    early: { group: 'Furniture', partner: 1, share: 0.35 },
-    swapMatch: 0.7,
-    store: { count: 25, returnBy: '2027-08-25', owner: (k) => `Returning resident ${k + 1}`, mix: { mini_fridge: 4, storage_bin: 5, desk_lamp: 3, rug: 2, fan: 3, monitor_tv: 2, clothing_bag: 3 } },
-    receivers: {
-      count: 140, name: (k) => `Student ${k + 1}`,
-      demand: { mini_fridge: 10, microwave: 8, desk_lamp: 6, storage_bin: 6, fan: 6, rug: 5, bookshelf: 5, side_table: 4, desk_chair: 5, mirror: 4, monitor_tv: 5, small_appliance: 4, kitchenware: 3, bedding: 2, textbook: 2, small_plastics: 3, futon: 3, laptop_tablet: 6, printer: 2, peripheral: 2, wood_furniture: 2, clothing_bag: 1, mattress_topper: 1 },
-    },
-    capacityCuft: 1200, // one 16-ft + one 8-ft container booked
-  });
-}
-
-/** School: a graduating class of 220, one science-lab move, band instruments stored over summer, 160 next-year students. */
-export function demoSchool({ seed = 'demo-school-2027' } = {}) {
-  return simulate({
-    seed, context: 'school', t0: '2027-06-12T15:00:00.000Z',
-    partners: [
-      { id: 'P1', name: 'School clothing closet', accepts: ['uniform', 'backpack', 'clothing_bag'], minCondition: 'good', capacity: 200 },
-      { id: 'P2', name: 'District surplus office', accepts: ['lab_equipment', 'filing_cabinet', 'desk_chair', 'bookshelf', 'side_table', 'monitor_tv', 'printer'], minCondition: 'worn', capacity: 60 },
-      { id: 'P3', name: 'Library book sale', accepts: ['textbook', 'kids_books'], minCondition: 'worn', capacity: 300 },
-    ],
-    slots: [...makeSlots({ date: '2027-08-28', start: '15:00', end: '18:00', minutes: 20, capacity: 10 })],
-    drops: ['Front office', 'Gym foyer', 'Science wing storeroom'],
-    givers: [
-      { count: 220, participation: 0.6, perMax: 3, donor: (r) => `Senior ${r + 1}`, mix: { uniform: 10, textbook: 10, calculator: 5, backpack: 4, instrument: 1, laptop_tablet: 0.5, clothing_bag: 1 } },
-      { count: 1, participation: 1, fixed: 28, donor: () => 'Science department', mix: { lab_equipment: 12, filing_cabinet: 4, desk_chair: 6, bookshelf: 3, monitor_tv: 2, printer: 1 } },
-    ],
-    swapShare: { uniform: 0.35, calculator: 0.15 },
-    wants: { uniform: 'the same uniform one size up', calculator: 'a backpack' },
-    valuable: ['instrument', 'laptop_tablet'],
-    arrive: 0.9, unusable: 0.04,
-    swapMatch: 0.65,
-    store: { count: 12, returnBy: '2027-08-30', owner: (k) => `Band member ${k + 1}`, mix: { instrument: 1 } },
-    receivers: { count: 160, name: (k) => `Grade 9 student ${k + 1}`, demand: { uniform: 10, calculator: 8, textbook: 7, backpack: 5, desk_chair: 1, lab_equipment: 1, bookshelf: 1, filing_cabinet: 0.5, instrument: 3, clothing_bag: 1, laptop_tablet: 3, monitor_tv: 1, printer: 0.5 } },
-    capacityCuft: 400, // one classroom storeroom
-  });
-}
-
-/** Neighborhood: 60 households clearing out (one is moving house), neighbors swapping kids' things, a few storing over summer. */
-export function demoHome({ seed = 'demo-street-2027' } = {}) {
-  return simulate({
-    seed, context: 'home', t0: '2027-06-05T16:00:00.000Z',
-    partners: [
-      { id: 'P1', name: "Kids' clothing bank", accepts: ['kids_clothes', 'toys', 'stroller'], minCondition: 'good', capacity: 80 },
-      { id: 'P2', name: 'Community reuse store', accepts: ['dining_set', 'bookshelf', 'side_table', 'tools', 'kitchenware', 'small_appliance', 'desk_lamp', 'bike', 'microwave'], minCondition: 'worn', capacity: 60 },
-      { id: 'P3', name: 'Neighborhood library', accepts: ['kids_books', 'textbook'], minCondition: 'worn', capacity: 100 },
-    ],
-    slots: [...makeSlots({ date: '2027-06-19', start: '09:00', end: '12:00', minutes: 30, capacity: 6 })],
-    drops: ['Community center', 'Garage at No. 14', 'Pickup from your porch'],
-    givers: [
-      { count: 60, participation: 0.7, perMax: 5, donor: (r) => `House ${r + 1}`, mix: { kids_clothes: 10, toys: 8, kids_books: 6, stroller: 2, bike: 4, tools: 4, kitchenware: 5, small_appliance: 4, clothing_bag: 4, desk_lamp: 2, bookshelf: 1, laptop_tablet: 0.5 } },
-      { count: 1, participation: 1, fixed: 14, donor: () => 'Family moving from No. 7', mix: { dining_set: 1, bookshelf: 2, side_table: 2, kitchenware: 3, desk_lamp: 2, microwave: 1, rug: 1, tools: 2 } },
-    ],
-    swapShare: { kids_clothes: 0.5, toys: 0.4, bike: 0.5, kids_books: 0.3 },
-    wants: { kids_clothes: 'the next size up', toys: 'other toys or books', bike: 'a bigger bike', kids_books: 'books for an older reader' },
-    valuable: ['bike', 'laptop_tablet'],
-    arrive: 0.9, unusable: 0.05,
-    swapMatch: 0.7,
-    store: { count: 6, returnBy: '2027-08-31', owner: (k) => `House ${k + 40} (away for summer)`, mix: { bike: 3, tools: 2, stroller: 1 } },
-    receivers: { count: 45, name: (k) => `Neighbor ${k + 1}`, demand: { kids_clothes: 8, toys: 6, kids_books: 6, bike: 6, stroller: 4, tools: 4, kitchenware: 3, small_appliance: 3, dining_set: 3, bookshelf: 3, side_table: 2, desk_lamp: 2, microwave: 2, rug: 2, clothing_bag: 1, laptop_tablet: 3 } },
-    capacityCuft: 300, // one community-center room
-  });
-}
-
-export const DEMOS = { dorm: demoState, school: demoSchool, home: demoHome };
 
 export function catalogGroups(groups = null) {
   const g = new Map((groups || []).map((name) => [name, []])); // keep the setting's own group order

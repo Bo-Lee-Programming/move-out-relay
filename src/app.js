@@ -6,24 +6,31 @@ import { bookSlot, cancelSlot, slotLoad, autoAssign } from './core/slots.js';
 import {
   emptyState, addItem, setStatus, addWeighing, addStudent, toggleWish, moveWish, applyLottery,
   catalogGroups, CONDITIONS, SCHEMA, sendToPartner, routeLeftovers, addPartner, removePartner,
-  proposeSwap, acceptSwap, declineSwap, makeGive, verifyLedger, donorReport, isProtected, DEMOS, DEMO_PIN,
+  proposeSwap, acceptSwap, declineSwap, makeGive, verifyLedger, donorReport, isProtected, handOverBatch,
 } from './core/store.js';
+import { DEMOS, DEMO_PIN } from './core/demo.js';
+import { PHASES, seasonStatus, runNextPhase, runWholeSeason } from './core/season.js';
+import { isRepairable, sendToRepair, finishRepair, repairStats, benchMinutes } from './core/repair.js';
+import { ZONE_KINDS, zoneUse, addZone, removeZone } from './core/warehouse.js';
+import { ROLES, addVolunteer, addShift, signUp, cancelSignUp, checkIn, staffingPlan, shiftHours } from './core/staffing.js';
+import { computePoints, groupBoard, RULES } from './core/points.js';
 import { suggestPartner, partnerLoad } from './core/partners.js';
 import { qrSvg } from './core/qr.js';
 
 const KEY = 'move-out-relay/state';
 const HANDLER_KEY = 'move-out-relay/handler';
-const VIEWS_KEYS = ['moveout', 'intake', 'swaps', 'movein', 'organizer', 'impact', 'why', 'labels'];
+const VIEWS_KEYS = ['moveout', 'intake', 'repair', 'swaps', 'movein', 'volunteers', 'organizer', 'impact', 'why', 'labels'];
 
 // ---------- state ----------
 let state = load();
-let ui = { tab: 'impact', lastCode: null, filter: 'all', student: null, cat: 'all', q: '', me: '', custody: null, handler: readHandler() };
+let ui = { tab: 'organizer', lastCode: null, filter: 'all', student: null, cat: 'all', q: '', me: '', custody: null, handler: readHandler(), vol: '', receipt: null };
 applyHash();
 
 // "#i=MR-0042" is what the QR label encodes: a phone camera opens the intake desk on that item.
 function applyHash() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h.startsWith('i=')) { ui.tab = 'intake'; ui.q = h.slice(2).toUpperCase(); ui.filter = 'all'; return true; }
+  if (h.startsWith('receipt=')) { ui.tab = 'receipt'; ui.receipt = h.slice(8); return true; }
   if (VIEWS_KEYS.includes(h)) { ui.tab = h; return true; }
   return false;
 }
@@ -63,14 +70,17 @@ const itemUrl = (code) => `${location.origin}${location.pathname}#i=${code}`;
 const qr = (code, px = 3) => qrSvg(itemUrl(code), { px, label: `QR code for ${code}` });
 const ctx = () => contextOf(state);
 const tabs = () => [
+  ['organizer', 'Organizer'],
   ['moveout', 'Pledge'],
   ['intake', 'Intake'],
+  ['repair', 'Repair'],
   ['swaps', 'Swaps'],
   ['movein', ctx().tabs.movein],
-  ['organizer', 'Organizer'],
+  ['volunteers', 'Volunteers'],
   ['impact', 'Impact'],
   ['why', 'Why Relay'],
 ];
+const zoneName = (id) => state.zones.find((z) => z.id === id)?.name || '';
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg;
@@ -90,11 +100,13 @@ const destName = (key) => (key === 'students' ? `${ctx().receivers[0].toUpperCas
 function whereIs(i) {
   if (i.status === 'claimed') return `claimed by ${esc(studentName(i.reservedFor))}`;
   if (i.status === 'reserved') return `reserved for ${esc(studentName(i.reservedFor))}`;
-  if (i.status === 'partner') return `given to ${esc(partnerName(i.partnerId))}`;
+  if (i.status === 'partner') return `given to ${esc(partnerName(i.partnerId))}${i.awaitingPickup ? ' (waiting for their pickup)' : ''}`;
   if (i.status === 'swapped') return `swapped for ${esc(i.swappedWith)} ${esc(catName(itemById(i.swappedWith).categoryId))}`;
   if (i.status === 'stored') return `stored for you until ${esc(i.returnBy)}`;
   if (i.status === 'returned') return 'returned to you';
-  if (i.status === 'received') return 'at the drop point / in storage';
+  if (i.status === 'received') return `${i.repair?.outcome === 'fixed' ? `repaired by ${esc(i.repair.fixer)}, ` : ''}waiting for a new home${i.zone ? ` (${esc(zoneName(i.zone))})` : ''}`;
+  if (i.status === 'repair') return `on the repair bench: ${esc(i.repair?.issue || '')}`;
+  if (i.status === 'recycled') return 'could not be fixed; taken apart for materials';
   if (i.status === 'landfill') return 'could not be reused';
   return 'pledged, not dropped off yet';
 }
@@ -145,10 +157,17 @@ function viewMoveout() {
       ${rep ? (rep.items.length ? `<div class="notice ${rep.reusedCount ? 'ok' : ''}">${rep.reusedCount ? `${rep.reusedCount} of your things found a new home · <b>${n0(rep.lbs.low)}–${n0(rep.lbs.high)} lb</b> kept out of the landfill. Thank you!` : 'None of your things has been handed on yet. This page updates as they move.'}${rep.items.some((i) => i.mode === 'store') ? ' Items you stored are kept for you, not counted here.' : ''}</div>
         <table><tbody>${rep.items.map((i) => `<tr><td class="code">${esc(i.id)}</td><td>${esc(catName(i.categoryId))} ${modeTag(i)}<br><span class="muted">${whereIs(i)}</span></td><td>${statusTag(i.status)}</td></tr>`).join('')}</tbody></table>`
         : `<p class="muted">Nothing pledged under "${esc(rep.name)}" on this device.</p>`) : ''}
+      ${rep ? honorsFor(rep.name) : ''}
       <h3 style="margin-top:1rem">Latest pledges</h3>
       <table><tbody>${mine.map((i) => `<tr><td>${i.photo ? `<img class="thumb" src="${i.photo}" alt="">` : ''}</td><td><span class="code">${esc(i.id)}</span> ${modeTag(i)}<br><span class="muted">${esc(catName(i.categoryId))}</span></td><td>${statusTag(i.status)}</td></tr>`).join('')}</tbody></table>
     </section>
   </div>`;
+}
+
+function honorsFor(name) {
+  const me = computePoints(state).find((p) => p.name.toLowerCase() === String(name).toLowerCase());
+  if (!me) return '';
+  return `<p><b>${me.points} points</b> ${me.badges.map((b) => `<span class="badge">${esc(b)}</span>`).join(' ')}</p><p class="muted">Points are thanks, not currency: they never change anyone's place in the lottery.</p>`;
 }
 
 function partnerButton(i) {
@@ -176,6 +195,7 @@ function actionsFor(i) {
   if (!['landfill', 'returned'].includes(i.status)) a.push(btn('weigh', 'Weigh', 'small ghost'));
   if (i.status === 'received') a.push(partnerButton(i));
   if (i.status === 'reserved') a.push(btn('status', 'Picked up', 'small', 'data-to="claimed"'));
+  if (['listed', 'received'].includes(i.status) && i.mode !== 'store' && isRepairable(i.categoryId)) a.push(btn('torepair', 'To repair', 'small ghost'));
   if (['listed', 'received'].includes(i.status) && !i.valuable && i.mode !== 'store') a.push(btn('status', 'Unusable', 'small danger', 'data-to="landfill"'));
   if (isProtected(i)) a.push(btn('custody', ui.custody === i.id ? 'Hide record' : 'Custody record', 'small ghost'));
   return a.join('');
@@ -194,7 +214,7 @@ function viewIntake() {
     <div class="row">
       <div><label for="handler">Your name (recorded on protected handoffs)</label><input id="handler" value="${esc(ui.handler)}" placeholder="e.g. Volunteer Kim" maxlength="40"></div>
       <div><label for="q">Find by code or category</label><input id="q" value="${esc(ui.q)}" placeholder="MR-0042"></div>
-      <div><label for="flt">Status</label><select id="flt">${['all', 'listed', 'received', 'stored', 'reserved', 'claimed', 'swapped', 'partner', 'returned', 'landfill'].map((s) => `<option value="${s}" ${s === ui.filter ? 'selected' : ''}>${s}${s === 'all' ? '' : ` (${counts[s] || 0})`}</option>`).join('')}</select></div>
+      <div><label for="flt">Status</label><select id="flt">${['all', 'listed', 'received', 'repair', 'stored', 'reserved', 'claimed', 'swapped', 'partner', 'returned', 'recycled', 'landfill'].map((s) => `<option value="${s}" ${s === ui.filter ? 'selected' : ''}>${s}${s === 'all' ? '' : ` (${counts[s] || 0})`}</option>`).join('')}</select></div>
     </div>
   </section>
   <section class="card scroll">
@@ -304,13 +324,22 @@ function viewOrganizer() {
   const load = partnerLoad(state.items);
   const noPartner = state.items.filter((i) => i.status === 'received' && !suggestPartner(state.partners, i, state.items)).length;
   const v = verifyLedger(state.ledger);
+  const season = seasonStatus(state);
+  const zu = zoneUse(state);
+  const openB = state.batches.filter((b) => b.status === 'open');
+  const doneB = state.batches.filter((b) => b.status === 'handed');
   return `
+  ${season.active ? `<section class="card accent">
+    <h2>Season timeline <span class="diff">simulated</span></h2>
+    <ol class="timeline">${PHASES.map((ph, k) => `<li class="${k < season.step ? 'done' : k === season.step ? 'next' : ''}"><b>${esc(ph.title)}</b> <span class="muted">${esc(state.season.dates[ph.id] || '')}</span><br><span class="muted">${esc(ph.blurb)}</span></li>`).join('')}</ol>
+    <div class="actions">${season.done ? '<span class="yes">Season complete — see Impact for the report and honors.</span>' : `<button class="btn" data-act="phase">Run next phase: ${esc(season.next.title)}</button><button class="btn ghost" data-act="allphases">Run the rest of the season</button>`}</div>
+  </section>` : ''}
   <section class="card accent">
     <h2>Program <span class="diff">${esc(c.label)}</span></h2>
     <p class="muted">Same flow everywhere: people pledge, volunteers receive, ${esc(c.receivers)} claim, the organizer reports. The setting changes wording, categories and drop points.</p>
     <div class="actions">${Object.entries(CONTEXTS).map(([k, x]) => `<button class="btn ${k === state.settings.context ? '' : 'ghost'}" data-act="demo" data-id="${k}">Load simulated ${esc(x.label.toLowerCase())}</button>`).join('')}
       <button class="btn danger" data-act="reset">Start an empty ${esc(c.label.toLowerCase())} program</button></div>
-    <p class="muted">Demo data is simulated. Every protected item in the demos uses PIN ${DEMO_PIN}.</p>
+    <p class="muted">Demo data is simulated. A demo starts after pledging and intake; play the rest of the season with the timeline above. Every protected item in the demos uses PIN ${DEMO_PIN}.</p>
   </section>
   <div class="grid2">
     <section class="card accent">
@@ -336,6 +365,25 @@ function viewOrganizer() {
         <p class="muted">Draw order: ${L.order.slice(0, 12).map((id) => esc(studentName(id))).join(' → ')}${L.order.length > 12 ? ` → … (${L.order.length} total)` : ''}</p>` : ''}
     </section>
   </div>
+  <section class="card accent scroll">
+    <h2>Warehouse zones <span class="diff">${state.zones.length} zones</span></h2>
+    <p class="muted">Arriving items are placed first-fit by volume: relay stock, things stored for owners, and the repair bench each have their own space.${zu.unplacedCuft ? ` <b class="gap">${n0(zu.unplacedCuft)} cu ft did not fit any zone.</b>` : ''}</p>
+    ${state.zones.length ? `<table><thead><tr><th>Zone</th><th>Use</th><th class="num">Used / size (cu ft)</th><th></th></tr></thead><tbody>${zu.zones.map((z) => `<tr><td><b>${esc(z.name)}</b></td><td class="muted">${esc(ZONE_KINDS[z.kind])}</td>
+      <td class="num">${n0(z.usedCuft)} / ${n0(z.cuft)}<div class="meter ${z.pct >= 1 ? 'over' : z.pct >= 0.85 ? 'warn' : 'ok'}"><span style="width:${Math.min(100, Math.round(z.pct * 100))}%"></span></div></td>
+      <td>${z.usedCuft ? '' : `<button class="btn small danger" data-act="rmzone" data-id="${z.id}">Remove</button>`}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">No zones yet: storage is tracked as one total.</p>'}
+    <form id="addzone" class="row" style="margin-top:.6rem">
+      <div><label for="zn">New zone</label><input id="zn" name="name" maxlength="40" placeholder="e.g. Container C"></div>
+      <div><label for="zk">Use</label><select id="zk" name="kind">${Object.entries(ZONE_KINDS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></div>
+      <div><label for="zc">Size (cu ft)</label><input id="zc" name="cuft" type="number" min="1" value="200"></div>
+      <div style="flex:0"><button class="btn ghost" type="submit">Add</button></div>
+    </form>
+  </section>
+  <section class="card accent scroll">
+    <h2>Charity handoffs <span class="diff">signed receipts</span></h2>
+    <p class="muted">Items routed to a partner wait in a batch, still taking up space, until someone from the partner collects them and signs. Each batch has a printable receipt.</p>
+    ${openB.length ? `<table><tbody>${openB.map((b) => `<tr><td><b>${esc(b.id)}</b> ${esc(partnerName(b.partnerId))}</td><td class="num">${state.items.filter((i) => i.batchId === b.id).length} items</td><td><button class="btn small" data-act="handover" data-id="${b.id}">Partner collected</button> <a class="btn small ghost" href="#receipt=${b.id}">Receipt</a></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No batches waiting for pickup.</p>'}
+    ${doneB.length ? `<h3>Collected</h3><table><tbody>${doneB.map((b) => `<tr><td><b>${esc(b.id)}</b> ${esc(partnerName(b.partnerId))}</td><td class="muted">${esc(b.handedAt.slice(0, 10))} · signed by ${esc(b.signedBy)}</td><td><a class="btn small ghost" href="#receipt=${b.id}">Receipt</a></td></tr>`).join('')}</tbody></table>` : ''}
+  </section>
   <section class="card accent">
     <h2>Custody records <span class="diff">tamper-evident</span></h2>
     <p class="muted">Every handoff of a protected item is chained to the one before it with SHA-256. Editing, deleting or reordering any record after the fact breaks the chain from that point on.</p>
@@ -392,6 +440,11 @@ function viewImpact() {
     <div class="kpi"><div class="r">Kept in use via storage</div><div class="v">${r.keptInUse.count ? `${n0(r.keptInUse.low)}–${n0(r.keptInUse.high)} lb` : `${r.storedNow} stored`}</div><div class="r">${r.keptInUse.count} returned to owners · ${r.storedNow} still stored</div></div>
     <div class="kpi"><div class="r">Still in the pipeline</div><div class="v">~${n0(pledged.mid)} lb</div><div class="r">pledged, available or reserved</div></div>
   </div>
+  <div class="kpis">
+    <div class="kpi"><div class="r">Rescued by repair</div><div class="v">${r.rescuedByRepair.count} items</div><div class="r">${n0(r.rescuedByRepair.low)}–${n0(r.rescuedByRepair.high)} lb, included above · ${r.inRepair} still on the bench</div></div>
+    <div class="kpi"><div class="r">Taken apart for materials</div><div class="v">${r.recycled.count} items</div><div class="r">${n0(r.recycled.low)}–${n0(r.recycled.high)} lb, not counted as reuse</div></div>
+    <div class="kpi"><div class="r">Waiting for partner pickup</div><div class="v">${r.awaitingPartnerPickup}</div><div class="r">counted as reused, still in storage</div></div>
+  </div>
   ${r.divertedCount === 0 ? '<div class="notice">Nothing reused yet. Accept swaps, run the lottery (Organizer) and mark pickups (Intake), or hand items to partners.</div>' : ''}
   ${r.byDestination.length ? `<section class="card scroll">
     <h3>Where it went</h3>
@@ -411,6 +464,7 @@ function viewImpact() {
     </table>
     <p class="muted">${n0(r.noFactorLbs)} lb (best estimate) are reused items with no WARM v16 material (textiles, small appliances, bikes, mixed-material furniture). They count toward pounds but get no CO₂e claim.</p>
   </section>
+  ${honorsBoard()}
   <section class="card">
     <h3>Method & sources</h3>
     <ul class="muted">
@@ -424,10 +478,28 @@ function viewImpact() {
   </section>`;
 }
 
+function honorsBoard() {
+  const people = computePoints(state);
+  const groups = groupBoard(state, ctx().groupOf);
+  if (!people.length) return '';
+  return `<section class="card scroll">
+    <h3>Honors <span class="diff">thanks, not currency</span></h3>
+    <p class="muted">Points come straight from the record: +${RULES.reused.pts} per item you gave that was reused, +${RULES.fixed.pts} per repair, +${RULES.hour.pts} per volunteer hour, +${RULES.onTime.pts} for collecting stored things on time. They never change the lottery.</p>
+    <div class="grid2">
+      <table><thead><tr><th>Person</th><th class="num">Points</th><th>Badges</th></tr></thead><tbody>${people.slice(0, 10).map((p) => `<tr><td>${esc(p.name)}</td><td class="num">${p.points}</td><td>${p.badges.map((b) => `<span class="badge">${esc(b)}</span>`).join(' ')}</td></tr>`).join('')}</tbody></table>
+      <table><thead><tr><th>Group</th><th class="num">Givers</th><th class="num">Reused lb</th></tr></thead><tbody>${groups.slice(0, 10).map((g) => `<tr><td>${esc(g.group)}</td><td class="num">${g.givers}</td><td class="num">${n0(g.lbs)}</td></tr>`).join('')}</tbody></table>
+    </div>
+  </section>`;
+}
+
 function viewWhy() {
   const Y = '<span class="yes">✓</span>', N = '<span class="no">—</span>';
   const rows = [
-    ['Settings', 'Residence halls, schools, neighborhoods', 'Residence hall', 'Campus → local orgs', 'Neighborhood'],
+    ['Settings', 'Residence halls, schools, households, community centers', 'Residence hall', 'Campus → local orgs', 'Neighborhood'],
+    ['Repair bench (fix, parts, scrap)', Y, N, N, N],
+    ['Warehouse zones + volunteer staffing plan', Y, N, N, N],
+    ['Charity handoff batches with signed receipts', Y, N, 'Drop-off suggestions', N],
+    ['Points, badges, group board (no effect on allocation)', Y, N, N, N],
     ['Allocation rule', 'Seeded lottery, serpentine rounds, public seed', 'First-come-first-served, max 5', 'Routes to orgs', 'Poster picks'],
     ['Swaps (give one, get one)', Y, N, N, 'Via chat'],
     ['Short-term storage with owner PIN', Y, N, N, N],
@@ -467,7 +539,84 @@ function viewLabels() {
   <div class="labels">${open.map((i) => `<div class="label">${qr(i.id, 2)}<div><div class="code">${esc(i.id)}${isProtected(i) ? ' 🔒' : ''}</div><div>${esc(catName(i.categoryId))}</div><div class="muted">${esc(i.mode === 'store' ? `store until ${i.returnBy}` : i.dropPoint)}</div></div></div>`).join('')}</div>`;
 }
 
-const VIEWS = { moveout: viewMoveout, intake: viewIntake, swaps: viewSwaps, movein: viewMovein, organizer: viewOrganizer, impact: viewImpact, why: viewWhy, labels: viewLabels };
+function viewRepair() {
+  const queue = state.items.filter((i) => i.status === 'repair');
+  const done = state.items.filter((i) => i.repair?.outcome).slice(-10).reverse();
+  const st = repairStats(state.items);
+  const r = impactReport(state.items, state.weighings);
+  return `
+  <section class="card accent">
+    <h2>Repair bench <span class="diff">fix before you toss</span></h2>
+    <p class="muted">Broken-but-fixable things go here from the intake desk instead of the bin. Fixed items go back into stock as "good"; what cannot be fixed is taken apart for materials or scrapped. Your name (top of Intake) is recorded as the fixer.</p>
+    <div class="kpis small">
+      <div class="kpi"><div class="r">In the queue</div><div class="v">${st.queued}</div></div>
+      <div class="kpi"><div class="r">Fixed</div><div class="v">${st.fixed}</div><div class="r">${r.rescuedByRepair.count} already reused (${n0(r.rescuedByRepair.low)}–${n0(r.rescuedByRepair.high)} lb)</div></div>
+      <div class="kpi"><div class="r">Parts / scrap</div><div class="v">${st.parts} / ${st.scrap}</div></div>
+      <div class="kpi"><div class="r">Bench hours</div><div class="v">${st.hours}</div></div>
+    </div>
+    <div class="row"><div><label for="handler">Fixer (your name)</label><input id="handler" value="${esc(ui.handler)}" placeholder="Your name" maxlength="40"></div></div>
+  </section>
+  <section class="card scroll">
+    <h3>Queue (${queue.length})</h3>
+    ${queue.length ? `<table><thead><tr><th>Code</th><th>Item</th><th>Problem</th><th>Where</th><th class="num">Est. min</th><th>Outcome</th></tr></thead><tbody>${queue.map((i) => `<tr>
+      <td class="code">${esc(i.id)}</td><td>${esc(catName(i.categoryId))} ${modeTag(i)}</td><td>${esc(i.repair?.issue || '')}</td><td class="muted">${esc(zoneName(i.zone))}</td><td class="num">${benchMinutes(i.categoryId)}</td>
+      <td><div class="actions" style="margin:0"><button class="btn small" data-act="fix" data-id="${i.id}" data-out="fixed">Fixed</button><button class="btn small ghost" data-act="fix" data-id="${i.id}" data-out="parts">Parts only</button><button class="btn small danger" data-act="fix" data-id="${i.id}" data-out="scrap">Scrap</button></div></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nothing waiting. Send items here from the intake desk with "To repair".</p>'}
+  </section>
+  ${done.length ? `<section class="card scroll"><h3>Recently finished</h3><table><tbody>${done.map((i) => `<tr><td class="code">${esc(i.id)}</td><td>${esc(catName(i.categoryId))}<br><span class="muted">${esc(i.repair.issue)}</span></td><td>${statusTag(i.repair.outcome === 'fixed' ? 'received' : i.status)} ${esc(i.repair.outcome)}</td><td>${esc(i.repair.fixer)} · ${i.repair.minutes} min</td></tr>`).join('')}</tbody></table></section>` : ''}`;
+}
+
+function viewVolunteers() {
+  const me = state.volunteers.find((v) => v.name.toLowerCase() === ui.vol.trim().toLowerCase());
+  const plan = staffingPlan(state);
+  const byDate = [...new Set(state.shifts.map((x) => x.date))].sort();
+  return `
+  <section class="card accent">
+    <h2>Volunteer shifts <span class="diff">staffing plan</span></h2>
+    <p class="muted">The plan estimates hours from the items themselves (intake ${ROLES.intake.minutesPerItem} min per item, pickup ${ROLES.pickup.minutesPerItem} min, repair by category) and compares them with the hours people have signed up for.</p>
+    <table><thead><tr><th>Role</th><th class="num">Hours needed</th><th class="num">Signed up</th><th class="num">Gap</th></tr></thead>
+    <tbody>${plan.map((r) => `<tr><td>${esc(r.label)}</td><td class="num">${r.neededHours}</td><td class="num">${r.staffedHours}</td><td class="num">${r.gapHours ? `<b class="gap">${r.gapHours} h short</b>` : '<span class="yes">covered</span>'}</td></tr>`).join('')}</tbody></table>
+    <div class="row" style="margin-top:.6rem"><div><label for="vol">I am</label><input id="vol" value="${esc(ui.vol)}" placeholder="Your name" list="vollist"><datalist id="vollist">${state.volunteers.map((v) => `<option value="${esc(v.name)}">`).join('')}</datalist></div><div style="flex:0"><button class="btn ghost" data-act="vol">${me ? 'Switch' : 'Join as volunteer'}</button></div></div>
+    ${me ? honorsFor(me.name) : ''}
+  </section>
+  ${byDate.map((d) => `<section class="card scroll"><h3>${esc(d)}</h3><table><tbody>${state.shifts.filter((x) => x.date === d).map((sh) => {
+    const list = state.signups[sh.id] || [];
+    const here = state.attended[sh.id] || [];
+    const mine = me && list.includes(me.id);
+    return `<tr><td>${sh.start}–${sh.end}<br><span class="muted">${shiftHours(sh)} h</span></td><td><b>${esc(ROLES[sh.role].label)}</b><br><span class="muted">${esc(sh.place)}</span></td>
+      <td class="num">${list.length}/${sh.need}<br><span class="muted">${here.length} checked in</span></td>
+      <td>${me ? (mine ? `${here.includes(me.id) ? '<span class="yes">✓ checked in</span>' : `<button class="btn small" data-act="checkin" data-id="${sh.id}">Check in</button>`} <button class="btn small danger" data-act="unsign" data-id="${sh.id}">Cancel</button>` : `<button class="btn small ghost" data-act="sign" data-id="${sh.id}" ${list.length >= sh.need ? 'disabled' : ''}>Sign up</button>`) : ''}</td></tr>`;
+  }).join('')}</tbody></table></section>`).join('')}
+  <section class="card">
+    <h3>Add a shift</h3>
+    <form id="addshift" class="row">
+      <div><label for="shd">Date</label><input id="shd" name="date" type="date" required></div>
+      <div><label for="shs">Start</label><input id="shs" name="start" type="time" value="10:00"></div>
+      <div><label for="she">End</label><input id="she" name="end" type="time" value="13:00"></div>
+      <div><label for="shr">Role</label><select id="shr" name="role">${Object.entries(ROLES).map(([k, r]) => `<option value="${k}">${esc(r.label)}</option>`).join('')}</select></div>
+      <div><label for="shp">Place</label><input id="shp" name="place" maxlength="40"></div>
+      <div><label for="shn">People</label><input id="shn" name="need" type="number" min="1" max="50" value="3"></div>
+      <div style="flex:0"><button class="btn ghost" type="submit">Add</button></div>
+    </form>
+  </section>`;
+}
+
+function viewReceipt() {
+  const b = state.batches.find((x) => x.id === ui.receipt);
+  if (!b) return '<section class="card"><p>No such batch on this device.</p></section>';
+  const items = state.items.filter((i) => i.batchId === b.id);
+  const w = weightRange(items, state.weighings);
+  return `
+  <section class="card receipt">
+    <div class="noprint actions" style="margin:0 0 .6rem"><button class="btn" data-act="print">Print</button><button class="btn ghost" data-tab="organizer">Back to Organizer</button></div>
+    <h2>Handoff receipt ${esc(b.id)}</h2>
+    <p><b>${esc(partnerName(b.partnerId))}</b> · ${esc(ctx().label)} program · ${b.status === 'handed' ? `collected ${esc(b.handedAt.slice(0, 10))} by <b>${esc(b.signedBy)}</b>` : '<b>not collected yet</b>'}</p>
+    <p>${items.length} items · ${n0(w.low)}–${n0(w.high)} lb (best estimate ${n0(w.mid)} lb)</p>
+    <table><thead><tr><th>Code</th><th>Item</th><th>Condition</th><th>Notes</th></tr></thead><tbody>${items.map((i) => `<tr><td class="code">${esc(i.id)}</td><td>${esc(catName(i.categoryId))}</td><td>${esc(i.condition)}</td><td class="muted">${i.repair?.outcome === 'fixed' ? 'repaired · ' : ''}${i.valuable ? 'valuable, custody record ' + esc((state.ledger.filter((e) => e.itemId === i.id).at(-1)?.hash || '').slice(0, 10)) : ''}</td></tr>`).join('')}</tbody></table>
+    <p class="muted">Signature: ______________________ &nbsp; Date: __________</p>
+  </section>`;
+}
+
+const VIEWS = { moveout: viewMoveout, intake: viewIntake, repair: viewRepair, swaps: viewSwaps, movein: viewMovein, volunteers: viewVolunteers, organizer: viewOrganizer, impact: viewImpact, why: viewWhy, labels: viewLabels, receipt: viewReceipt };
 
 function syncPledgeForm() {
   const f = $('#pledge');
@@ -482,9 +631,9 @@ function syncPledgeForm() {
 }
 
 function render() {
-  $('#tabs').innerHTML = tabs().map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === ui.tab || (ui.tab === 'labels' && k === 'organizer')}">${esc(l)}</button>`).join('');
+  $('#tabs').innerHTML = tabs().map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === ui.tab || (['labels', 'receipt'].includes(ui.tab) && k === 'organizer')}">${esc(l)}</button>`).join('');
   $('#ctxname').textContent = ctx().label;
-  $('#view').innerHTML = VIEWS[ui.tab]();
+  $('#view').innerHTML = (VIEWS[ui.tab] || viewOrganizer)();
   const net = $('#net');
   net.textContent = navigator.onLine ? 'Online · saved on device' : 'Offline · saved on device';
   net.classList.toggle('off', !navigator.onLine);
@@ -544,6 +693,35 @@ document.addEventListener('click', async (e) => {
       return commit((s) => setStatus(s, id, to, undefined, { by: needHandler(id), pin }), `${id} → ${to}`);
     }
     case 'custody': ui.custody = ui.custody === id ? null : id; return render();
+    case 'torepair': {
+      const issue = prompt(`What is wrong with ${id}?`);
+      if (issue === null) return;
+      return commit((s) => sendToRepair(s, id, issue, undefined, { by: isProtected(itemById(id)) ? needHandler(id) : ui.handler.trim() }), `${id} → repair bench`);
+    }
+    case 'fix': {
+      const out = b.dataset.out;
+      const m = prompt(`Minutes spent on ${id}?`, String(benchMinutes(itemById(id).categoryId)));
+      if (m === null) return;
+      return commit((s) => finishRepair(s, id, out, { minutes: m, fixer: ui.handler, by: ui.handler }), `${id}: ${out}`);
+    }
+    case 'phase': return commit((s) => runNextPhase(s), `${seasonStatus(state).next?.title} done`);
+    case 'allphases': return commit((s) => runWholeSeason(s), 'Season complete');
+    case 'rmzone': return commit((s) => removeZone(s, id), 'Zone removed');
+    case 'handover': {
+      const who = prompt(`Who is collecting batch ${id} for ${partnerName(state.batches.find((x) => x.id === id).partnerId)}?`);
+      if (who === null) return;
+      return commit((s) => handOverBatch(s, id, who, undefined, { by: ui.handler.trim() || 'Organizer' }), `Batch ${id} handed over`);
+    }
+    case 'vol': {
+      const name = $('#vol').value.trim();
+      return commit((s) => { const r = addVolunteer(s, name); ui.vol = s.volunteers.find((v) => v.id === r.id)?.name || name; return r.state; });
+    }
+    case 'sign': case 'unsign': case 'checkin': {
+      const v = state.volunteers.find((x) => x.name.toLowerCase() === ui.vol.trim().toLowerCase());
+      if (!v) return toast('Enter your name first');
+      const fn = act === 'sign' ? signUp : act === 'unsign' ? cancelSignUp : checkIn;
+      return commit((s) => fn(s, id, v.id), act === 'sign' ? 'Signed up — thank you!' : act === 'checkin' ? 'Checked in' : 'Cancelled');
+    }
     case 'partner': return commit((s) => sendToPartner(s, id, b.dataset.pid, undefined, { by: isProtected(itemById(id)) ? needHandler(id) : '' }), `${id} → ${partnerName(b.dataset.pid)}`);
     case 'rmpartner': return commit((s) => removePartner(s, id), 'Partner removed');
     case 'route': {
@@ -606,7 +784,7 @@ document.addEventListener('click', async (e) => {
         ['TOTAL REUSED', r.divertedCount, '', '', r.lbs.low, r.lbs.mid, r.lbs.high, '', '', r.co2e.low, r.co2e.mid, r.co2e.high, 'EPA WARM v16 (Dec 2023)'],
         ['KEPT IN USE (storage, returned to owner)', r.keptInUse.count, '', '', r.keptInUse.low, r.keptInUse.mid, r.keptInUse.high, '', '', '', '', '', 'not counted as reuse; no CO2e claim']]), 'text/csv');
     }
-    case 'demo': if (confirm(`Replace the data on this device with the simulated ${CONTEXTS[id].label.toLowerCase()} demo?`)) commit(() => DEMOS[id](), `${CONTEXTS[id].label} demo loaded`); return;
+    case 'demo': ui.vol = ''; ui.me = ''; if (confirm(`Replace the data on this device with the simulated ${CONTEXTS[id].label.toLowerCase()} demo?`)) commit(() => DEMOS[id](), `${CONTEXTS[id].label} demo loaded`); return;
     case 'reset': if (confirm('Erase all data on this device and start empty?')) commit((s) => emptyState(s.settings.context), 'Started empty'); return;
   }
 });
@@ -641,6 +819,11 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('submit', async (e) => {
+  if (e.target.id === 'addzone' || e.target.id === 'addshift') {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    return commit((s) => (e.target.id === 'addzone' ? addZone(s, f) : addShift(s, f)), e.target.id === 'addzone' ? 'Zone added' : 'Shift added');
+  }
   if (e.target.id === 'addpartner') {
     e.preventDefault();
     const f = new FormData(e.target);

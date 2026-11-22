@@ -3,7 +3,7 @@ import { byId } from '../data/catalog.js';
 import { WARM, avoidedPerShortTon, LBS_PER_SHORT_TON, round } from '../data/warm.js';
 
 export const DIVERTED = new Set(['claimed', 'partner', 'swapped']);
-export const IN_STORAGE = new Set(['received', 'reserved', 'stored']);
+export const IN_STORAGE = new Set(['received', 'reserved', 'stored', 'repair']);
 export const MIN_SAMPLES = 2;
 
 function meanSd(xs) {
@@ -90,7 +90,8 @@ export function impactReport(items, weighings = []) {
   });
 
   const total = items.length;
-  const resolved = diverted.length + landfilled.length;
+  const recycled = items.filter((i) => i.status === 'recycled');
+  const resolved = diverted.length + landfilled.length + recycled.length;
   return {
     divertedCount: diverted.length,
     landfilledCount: landfilled.length,
@@ -106,12 +107,23 @@ export function impactReport(items, weighings = []) {
     // Stored for the owner and handed back: kept in use, reported separately, no CO2e claim.
     keptInUse: (() => { const k = items.filter((i) => i.status === 'returned'); const w = weightRange(k, weighings); return { count: k.length, low: round(w.low, 1), mid: round(w.mid, 1), high: round(w.high, 1) }; })(),
     storedNow: items.filter((i) => i.status === 'stored').length,
+    // Reused items that only became reusable at the repair bench (a subset of the reused pounds above).
+    rescuedByRepair: summary(diverted.filter((i) => i.repair?.outcome === 'fixed'), weighings),
+    // Taken apart for materials: not reuse, reported separately, no CO2e claim.
+    recycled: summary(recycled, weighings),
+    inRepair: items.filter((i) => i.status === 'repair').length,
+    awaitingPartnerPickup: items.filter((i) => i.status === 'partner' && i.awaitingPickup).length,
   };
 }
 
-/** Storage volume currently needed vs configured capacity. */
+function summary(list, weighings) {
+  const w = weightRange(list, weighings);
+  return { count: list.length, low: round(w.low, 1), mid: round(w.mid, 1), high: round(w.high, 1) };
+}
+
+/** Storage volume currently needed vs configured capacity (partner batches occupy space until collected). */
 export function storageUse(items, capacityCuft) {
-  const used = items.filter((i) => IN_STORAGE.has(i.status)).reduce((a, i) => a + byId(i.categoryId).cuft, 0);
+  const used = items.filter((i) => IN_STORAGE.has(i.status) || (i.status === 'partner' && i.awaitingPickup)).reduce((a, i) => a + byId(i.categoryId).cuft, 0);
   const pct = capacityCuft > 0 ? used / capacityCuft : Infinity;
   return { usedCuft: round(used, 1), capacityCuft, pct, level: pct >= 1 ? 'over' : pct >= 0.85 ? 'warn' : 'ok' };
 }
