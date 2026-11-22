@@ -249,7 +249,7 @@ test('demo: full season runs end to end at hall scale', () => {
   let s = demoState();
   s = applyLottery(s, '2027-08-01');
   assert.ok(s.lottery.assignments.length > 150);
-  for (const it of s.items.filter((i) => i.status === 'reserved')) s = setStatus(s, it.id, 'claimed');
+  for (const it of s.items.filter((i) => i.status === 'reserved')) s = setStatus(s, it.id, 'claimed', undefined, it.valuable ? { by: 'Volunteer', pin: '2468' } : {});
   s = routeLeftovers(s).state;
   const rep = impactReport(s.items, s.weighings);
   assert.ok(rep.lbs.low > 2000 && rep.lbs.low < rep.lbs.high);

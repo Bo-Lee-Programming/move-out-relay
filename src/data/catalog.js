@@ -33,6 +33,29 @@ export const CATALOG = [
   { id: 'textbook', name: 'Textbook', group: 'Books & misc', lbsLow: 2, lbsHigh: 5, cuft: 0.1, material: 'textbooks', note: SPEC + '; WARM textbooks' },
   { id: 'kitchenware', name: 'Box of kitchenware', group: 'Books & misc', lbsLow: 5, lbsHigh: 15, cuft: 1.5, material: null, note: SPEC + '; mixed materials' },
   { id: 'mirror', name: 'Mirror', group: 'Books & misc', lbsLow: 5, lbsHigh: 15, cuft: 2, material: null, note: SPEC + '; WARM glass covers containers only' },
+  // School: graduating classes, end-of-term textbooks and uniforms, lab and office moves.
+  { id: 'uniform', name: 'School uniform set', group: 'School', lbsLow: 1, lbsHigh: 3, cuft: 0.5, material: null, note: SPEC + '; textiles not modeled in WARM v16' },
+  { id: 'backpack', name: 'Backpack', group: 'School', lbsLow: 1, lbsHigh: 3, cuft: 0.8, material: null, note: SPEC + '; mixed materials' },
+  { id: 'calculator', name: 'Graphing calculator', group: 'School', lbsLow: 0.4, lbsHigh: 0.8, cuft: 0.05, material: null, note: SPEC + '; not one of the WARM v16 electronics types' },
+  { id: 'instrument', name: 'Musical instrument (small)', group: 'School', lbsLow: 2, lbsHigh: 12, cuft: 1.5, material: null, note: SPEC + '; mixed materials' },
+  { id: 'lab_equipment', name: 'Lab / office equipment (small)', group: 'School', lbsLow: 5, lbsHigh: 30, cuft: 2, material: null, note: SPEC + '; mixed materials' },
+  { id: 'filing_cabinet', name: 'Filing cabinet (steel)', group: 'School', lbsLow: 30, lbsHigh: 70, cuft: 6, material: null, note: SPEC + '; WARM v16 steel covers cans only' },
+  // Home and neighborhood: moving house, outgrown kids' things, garage clear-outs.
+  { id: 'kids_clothes', name: "Bag of kids' clothes", group: 'Kids & home', lbsLow: 5, lbsHigh: 12, cuft: 2, material: null, note: SPEC + '; textiles not modeled in WARM v16' },
+  { id: 'toys', name: 'Box of toys', group: 'Kids & home', lbsLow: 5, lbsHigh: 15, cuft: 2, material: null, note: SPEC + '; mixed materials, no WARM claim' },
+  { id: 'kids_books', name: "Box of children's books", group: 'Kids & home', lbsLow: 8, lbsHigh: 20, cuft: 1, material: 'textbooks', note: SPEC + '; WARM textbooks used as proxy for books' },
+  { id: 'stroller', name: 'Stroller', group: 'Kids & home', lbsLow: 15, lbsHigh: 30, cuft: 6, material: null, note: SPEC + '; mixed materials' },
+  { id: 'bike', name: 'Bicycle', group: 'Kids & home', lbsLow: 20, lbsHigh: 35, cuft: 10, material: null, note: SPEC + '; mixed metals, no WARM material' },
+  { id: 'tools', name: 'Tools / hardware', group: 'Kids & home', lbsLow: 3, lbsHigh: 15, cuft: 1, material: null, note: SPEC + '; mixed metals' },
+  { id: 'dining_set', name: 'Small table + chairs (wood)', group: 'Kids & home', lbsLow: 40, lbsHigh: 90, cuft: 25, material: 'dimensional_lumber', note: SPEC + '; WARM dimensional lumber proxy' },
+];
+
+/** Things relay programs commonly refuse for safety or hygiene; shown as a warning, never accepted. */
+export const NOT_ACCEPTED = [
+  'Child car seats (expiry dates and crash history cannot be checked)',
+  'Cribs and bassinets (recalls and changing safety standards)',
+  'Bike and sports helmets (hidden impact damage)',
+  'Mattresses (hygiene, bed bugs)',
 ];
 
 const BY_ID = new Map(CATALOG.map((c) => [c.id, c]));

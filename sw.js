@@ -1,5 +1,5 @@
 // Offline-first app shell: precache everything, serve cache first, refresh in background.
-const CACHE = 'mor-v2';
+const CACHE = 'mor-v3';
 const SHELL = [
   './',
   './index.html',
@@ -13,6 +13,8 @@ const SHELL = [
   './src/core/slots.js',
   './src/core/partners.js',
   './src/core/qr.js',
+  './src/core/sha256.js',
+  './src/data/contexts.js',
   './src/data/catalog.js',
   './src/data/warm.js',
 ];

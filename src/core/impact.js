@@ -2,8 +2,8 @@
 import { byId } from '../data/catalog.js';
 import { WARM, avoidedPerShortTon, LBS_PER_SHORT_TON, round } from '../data/warm.js';
 
-export const DIVERTED = new Set(['claimed', 'partner']);
-export const IN_STORAGE = new Set(['received', 'reserved']);
+export const DIVERTED = new Set(['claimed', 'partner', 'swapped']);
+export const IN_STORAGE = new Set(['received', 'reserved', 'stored']);
 export const MIN_SAMPLES = 2;
 
 function meanSd(xs) {
@@ -103,6 +103,9 @@ export function impactReport(items, weighings = []) {
     calibratedCategories: rows.filter((r) => r.method === 'calibrated').length,
     rows,
     byDestination: destinations(diverted, weighings),
+    // Stored for the owner and handed back: kept in use, reported separately, no CO2e claim.
+    keptInUse: (() => { const k = items.filter((i) => i.status === 'returned'); const w = weightRange(k, weighings); return { count: k.length, low: round(w.low, 1), mid: round(w.mid, 1), high: round(w.high, 1) }; })(),
+    storedNow: items.filter((i) => i.status === 'stored').length,
   };
 }
 
@@ -123,7 +126,7 @@ export function projectedStorage(items, capacityCuft) {
 export function destinations(diverted, weighings = []) {
   const groups = new Map();
   for (const i of diverted) {
-    const key = i.status === 'claimed' ? 'students' : i.partnerId || 'partner';
+    const key = i.status === 'claimed' ? 'students' : i.status === 'swapped' ? 'swaps' : i.partnerId || 'partner';
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(i);
   }

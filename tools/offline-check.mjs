@@ -66,6 +66,21 @@ try {
   check('pledge saved while offline', after === before + 1, `${before} -> ${after}`);
   check('item code shown', /MR-\d{4}/.test(await evaluate(`document.querySelector('.bigcode')?.textContent || ''`)));
 
+  const ledgerBefore = await evaluate(`JSON.parse(localStorage.getItem('move-out-relay/state')).ledger.length`);
+  await evaluate(`(() => {
+    document.querySelector('input[name=mode][value=store]').click();
+    document.querySelector('#cat').value = 'mini_fridge';
+    document.querySelector('#ret').value = '2027-08-25';
+    document.querySelector('#donor').value = 'Offline tester';
+    document.querySelector('#pin').value = '1357';
+    const f = document.querySelector('#pledge');
+    window.__invalid = [...f.elements].filter((e) => e.willValidate && !e.checkValidity()).map((e) => e.name + ':' + e.validationMessage);
+    f.requestSubmit();
+  })()`);
+  await sleep(800);
+  const st = await evaluate(`(() => { const s = JSON.parse(localStorage.getItem('move-out-relay/state')); const i = s.items.at(-1); return { mode: i.mode, hasPin: !!i.pinHash, clear: JSON.stringify(s).includes('1357'), ledger: s.ledger.length }; })()`);
+  check('storage pledge with PIN saved offline (PIN hashed, custody record added)', st.mode === 'store' && st.hasPin && !st.clear && st.ledger === ledgerBefore + 1, JSON.stringify({ ...st, ledgerBefore, invalid: await evaluate("window.__invalid"), toast: await evaluate("document.querySelector('#toast').textContent") }));
+
   await send('Page.navigate', { url: url + '#impact' });
   await sleep(1200);
   check('impact report renders offline', (await evaluate(`document.querySelector('.kpi .v')?.textContent || ''`)).includes('lb'));
