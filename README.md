@@ -98,6 +98,23 @@ For a real program the app produces these directly:
 - **Storage forecast error**: projected cu ft at pledge time vs. cu ft actually used.
 - **Allocation fairness**: share of incoming students who got at least one item; nobody gets a second item before everyone who asked got a first.
 
+## Running a season with a student club
+
+No server, no accounts, no budget beyond tape and a bathroom scale.
+
+| When | Who | What they do in the app |
+|---|---|---|
+| March | Organizer | Host the app (GitHub Pages is free). **Organizer**: set storage capacity (e.g. one 16-ft container ≈ 800 cu ft), enter partner organizations with the categories, minimum condition and quantity each will accept. |
+| April | Residents | Open the link (poster QR in each hall), **Move-out**: pledge items, write the code on tape. The organizer watches the *projected* storage meter and books extra space or warns partners while items are still only pledged. |
+| Move-out week | 2–4 volunteers per drop point | **Intake desk** on their phones, offline: scan or type the code, *Receive*, weigh 2–3 items per category on a bathroom scale, send bulky items straight to the suggested partner if storage is tight. Each shift hands the same intake phone to the next, and saves **Organizer → Export JSON** as a backup. |
+| Summer | Organizer | Print **QR labels** for anything without a code. Announce the lottery seed (e.g. the draw date). |
+| Early August | Incoming students | **Move-in**: star wanted items in order, pick a pickup slot. |
+| Draw day | Organizer | **Run lottery**, auto-assign slots, publish the draw order. |
+| Move-in | Volunteers | **Intake desk**: *Picked up*. Afterwards **Organizer → send unreserved stock to partners**. |
+| September | Organizer | **Impact report → Download report CSV** for the sustainability office: diverted pounds as an interval, CO₂e with every factor cited, what went where, and what had no taker. |
+
+Known limits for a real pilot: data lives on one device at a time (import replaces, it does not merge), so a program runs on one shared intake device or one per drop point with separate reports; merging and live sync are on the roadmap.
+
 ## Run it
 
 No build step, no dependencies.
