@@ -1,10 +1,12 @@
 # Move-Out Relay
 
+![Illustrative photo (AI-generated, not a real event)](docs/hero.jpg)
+
 **A reuse platform for the moments when many people move at once — residence halls, schools, households and community centers. Things people no longer need are given, swapped, stored, repaired or handed to charities instead of thrown out; organizers run storage, volunteers and fairness from one offline web app, and finish the season with a waste and CO₂e report anyone can check line by line.**
 
 "Waste" here means discarded objects and resources.
 
-Built for **Arbiter Hacks V1 — Theme Track "Rethinking Waste"**. This is a new project created during the submission period (the hackathon opened 2026-10-20; the first commit in this repository is from 2026-11-09).
+Built in November and December 2026; the first commit in this repository is from 2026-11-09.
 
 
 ## The waste problem

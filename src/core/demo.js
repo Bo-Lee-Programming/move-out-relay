@@ -58,7 +58,7 @@ function simulate(o) {
         const categoryId = weighted(g.mix);
         const mode = rng() < (o.swapShare?.[categoryId] || 0) ? 'swap' : 'give';
         const valuable = (o.valuable || []).includes(categoryId);
-        s = addItem(s, { categoryId, condition: cond(), donor: g.donor(r), dropPoint: o.drops[r % o.drops.length], mode, valuable, pin: valuable ? DEMO_PIN : '', wants: mode === 'swap' ? (o.wants?.[categoryId] || 'anything similar') : '' }, t0);
+        s = addItem(s, { categoryId, condition: cond(), donor: g.donor(r), dropPoint: o.drops[r % o.drops.length], photo: `assets/items/${categoryId}.jpg`, mode, valuable, pin: valuable ? DEMO_PIN : '', wants: mode === 'swap' ? (o.wants?.[categoryId] || 'anything similar') : '' }, t0);
       }
     }
   }

@@ -1,5 +1,5 @@
 // Offline-first app shell: precache everything, serve cache first, refresh in background.
-const CACHE = 'mor-v4';
+const CACHE = 'mor-v5';
 const SHELL = [
   './',
   './index.html',

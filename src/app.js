@@ -222,7 +222,7 @@ function viewIntake() {
       <thead><tr><th>Code</th><th>Item</th><th>Status</th><th class="num">Scale (lb)</th><th>Actions</th></tr></thead>
       <tbody>${rows.slice(0, 120).map((i) => `
         <tr>
-          <td class="code">${esc(i.id)}</td>
+          <td class="code">${esc(i.id)}${i.photo ? `<br><img class="thumb" src="${esc(i.photo)}" alt="">` : ''}</td>
           <td>${esc(catName(i.categoryId))} ${modeTag(i)}<br><span class="muted">${esc(i.condition)} · ${esc(i.dropPoint)}${i.donor && isProtected(i) ? ` · owner ${esc(i.donor)}` : ''}${['claimed', 'reserved', 'partner', 'swapped'].includes(i.status) ? ` · ${whereIs(i)}` : ''}</span></td>
           <td>${statusTag(i.status)}</td>
           <td class="num">${weighed.has(i.id) ? n2(weighed.get(i.id)) : '—'}</td>
